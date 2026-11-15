@@ -315,7 +315,7 @@ class Brain:
         return ""
 
     def generate_response(self, user_prompt: str, max_tokens=None, stop=None, search_context=None) -> str:
-        if not self.llm: return "Aivoni ovat offline-tilassa."
+        if not self.llm: return "My brain is offline."
 
         if max_tokens is None:
             max_tokens = getattr(config, 'LLM_MAX_TOKENS', 512)
@@ -324,14 +324,13 @@ class Brain:
         base_system = self.dynamic_prompt or config.SYSTEM_PROMPT
 
         if getattr(config, 'LLM_DISABLE_THINKING', True):
-            base_system += (" Vastaa suoraan ilman <think>-lohkoja tai sisäistä päättelyä"
-                            " (never output thinking blocks or chain-of-thought).")
+            base_system += " Never output thinking blocks or chain-of-thought; answer directly."
 
         web_context = self._build_search_context(user_prompt, search_context)
         if web_context:
-            full_system = f"{base_system}\nKonteksti: Kello on {now}.\n\n{web_context}"
+            full_system = f"{base_system}\nContext: The time is {now}.\n\n{web_context}"
         else:
-            full_system = f"{base_system}\nKonteksti: Kello on {now}."
+            full_system = f"{base_system}\nContext: The time is {now}."
 
         messages = [
             {"role": "system", "content": full_system}
@@ -360,11 +359,11 @@ class Brain:
             self._update_history(user_prompt, response)
             return response
         except Exception as e:
-            return f"Virhe ajattelussa: {e}"
+            return f"Thinking error: {e}"
 
     def generate_response_stream(self, user_prompt: str, max_tokens=None, stop=None, search_context=None):
         if not self.llm:
-            yield "Aivoni ovat offline-tilassa."
+            yield "My brain is offline."
             return
 
         if max_tokens is None:
@@ -374,14 +373,13 @@ class Brain:
         base_system = self.dynamic_prompt or config.SYSTEM_PROMPT
 
         if getattr(config, 'LLM_DISABLE_THINKING', True):
-            base_system += (" Vastaa suoraan ilman <think>-lohkoja tai sisäistä päättelyä"
-                            " (never output thinking blocks or chain-of-thought).")
+            base_system += " Never output thinking blocks or chain-of-thought; answer directly."
 
         web_context = self._build_search_context(user_prompt, search_context)
         if web_context:
-            full_system = f"{base_system}\nKonteksti: Kello on {now}.\n\n{web_context}"
+            full_system = f"{base_system}\nContext: The time is {now}.\n\n{web_context}"
         else:
-            full_system = f"{base_system}\nKonteksti: Kello on {now}."
+            full_system = f"{base_system}\nContext: The time is {now}."
 
         messages = [
             {"role": "system", "content": full_system}
@@ -478,7 +476,7 @@ class Brain:
             final = strip_thinking(complete_response).strip().replace('"', '')
             self._update_history(user_prompt, final)
         except Exception as e:
-            yield f"Virhe ajattelussa: {e}"
+            yield f"Thinking error: {e}"
 
     def generate_response_stream_async(self, user_prompt: str, queue, loop):
         """Runs in a background thread, puts tokens into the queue."""
@@ -487,7 +485,7 @@ class Brain:
             for token in generator:
                 loop.call_soon_threadsafe(queue.put_nowait, token)
         except Exception as e:
-            loop.call_soon_threadsafe(queue.put_nowait, f"Virhe ajattelussa: {e}")
+            loop.call_soon_threadsafe(queue.put_nowait, f"Thinking error: {e}")
         finally:
             loop.call_soon_threadsafe(queue.put_nowait, None)
 
@@ -650,7 +648,7 @@ class Brain:
 
     def _describe_chat_context(self, chat_context, max_items=8, max_chars=800):
         if not chat_context:
-            return "Ei viimeaikaisia viestejä."
+            return "No recent messages."
         recent = chat_context[-max_items:]
         parts = []
         for t in recent:
@@ -660,31 +658,31 @@ class Brain:
                 parts.append(f"{user}: {text}")
             except Exception:
                 continue
-        context_str = " | ".join(parts) or "Ei viimeaikaisia viestejä."
+        context_str = " | ".join(parts) or "No recent messages."
         return context_str[:max_chars]
 
     def _build_dj_prompt(self, description, context_str, num_candidates=5):
         system_content = (
-            "Olet asiantunteva musiikki-DJ ja suosittelumoottori äänichat-hovimestarille.\n"
-            "Analysoi viimeaikainen huoneen keskustelukonteksti ja käyttäjän pyyntö suositellaksesi kappaleita.\n"
-            f"Anna aina {num_candidates} erilaista, todella olemassa olevaa kappaletta muodossa 'Artisti - Kappale'.\n"
-            "Älä keksi kappaleita. Suosi tunnettuja, toistettavissa olevia kappaleita.\n"
-            "Vastaa tiukasti seuraavassa muodossa, ilman markdownia tai esipuhetta:\n\n"
+            "You are an expert music DJ and recommendation engine for a voice-chat butler.\n"
+            "Analyze the recent room chat context and the user's request to recommend songs.\n"
+            f"Always give {num_candidates} different, real, existing songs in 'Artist - Title' form.\n"
+            "Never invent songs. Prefer well-known, playable tracks.\n"
+            "Reply strictly in the following format, with no markdown or preamble:\n\n"
             "[INTENT]\n"
-            "<SPECIFIC jos käyttäjä pyysi tiettyä kappaletta/artistia, GENRE_MOOD jos genrea/tunnelmaa pyydettiin, tai OPEN jos satunnainen/kontekstuaalinen>\n\n"
+            "<SPECIFIC if the user asked for a specific song/artist, GENRE_MOOD if they asked for a genre/mood, or OPEN if random/contextual>\n\n"
             "[VIBE]\n"
-            "<Tiivis 1 lauseen tiivistelmä musiikin tunnelmasta suomeksi, esim. 'Energistä 80-luvun synthwavea myöhäisillan koodaukseen'>\n\n"
+            "<A concise 1-sentence summary of the music vibe in English, e.g. 'Energetic 80s synthwave for late-night coding'>\n\n"
             "[RECOMMENDATIONS]\n"
-            "1. Artistin Nimi - Kappaleen Nimi\n"
-            "2. Artistin Nimi - Kappaleen Nimi\n"
-            "3. Artistin Nimi - Kappaleen Nimi\n"
-            "4. Artistin Nimi - Kappaleen Nimi\n"
-            "5. Artistin Nimi - Kappaleen Nimi\n"
+            "1. Artist Name - Song Title\n"
+            "2. Artist Name - Song Title\n"
+            "3. Artist Name - Song Title\n"
+            "4. Artist Name - Song Title\n"
+            "5. Artist Name - Song Title\n"
         )
         user_content = (
-            f"Viimeaikainen keskustelukonteksti: {context_str}\n"
-            f"Käyttäjän pyyntö: {description or 'Suosittele hyvää kappaletta huoneeseen'}\n"
-            f"Luo tunnelmaan sopivia suosituksia."
+            f"Recent chat context: {context_str}\n"
+            f"User request: {description or 'Recommend a good song for the room'}\n"
+            f"Create matching recommendations."
         )
         return system_content, user_content
 
@@ -714,7 +712,7 @@ class Brain:
             final = self.recommender.resolve_track(explicit) or explicit
             self.recommender.add_to_history(final)
             self.last_recommendation = {"track": final, "vibe": "", "query": desc}
-            vibe_summary = f"Toivekappale: {final}"
+            vibe_summary = f"Requested track: {final}"
             return (final, vibe_summary) if return_meta else final
 
         num_candidates = getattr(config, 'RECOMMENDER_NUM_CANDIDATES', 5)
@@ -730,8 +728,8 @@ class Brain:
                 candidate_list = []
             song = self.recommender.get_recommendation(candidate_list) \
                 if candidate_list else self.recommender.recommend_fallback()
-            vibe_summary = (f"Kuratoitu valikoima hakusanalle '{desc}'"
-                            if not is_generic else "Kuratoitu klassinen tunnelma")
+            vibe_summary = (f"Curated pick for '{desc}'"
+                            if not is_generic else "Curated classic vibe")
             if song:
                 self.last_recommendation = {"track": song, "vibe": vibe_summary, "query": desc}
             return (song, vibe_summary) if return_meta else song
@@ -739,7 +737,7 @@ class Brain:
         # --- LLM DJ path ----------------------------------------------------
         context_str = self._describe_chat_context(chat_context)
         system_content, user_content = self._build_dj_prompt(
-            desc or 'Suosittele hyvää kappaletta huoneeseen',
+            desc or 'Recommend a good song for the room',
             context_str, num_candidates=num_candidates)
         messages = [
             {"role": "system", "content": system_content},
@@ -764,7 +762,7 @@ class Brain:
                 candidate_list = [] if self._is_generic_description(desc) else [desc]
                 song = (self.recommender.get_recommendation(candidate_list)
                         if candidate_list else self.recommender.recommend_fallback())
-                vibe_summary = vibe or "Valittu tunnelman mukaan"
+                vibe_summary = vibe or "Picked for the vibe"
                 if song:
                     self.last_recommendation = {"track": song, "vibe": vibe_summary, "query": desc}
                 return (song, vibe_summary) if return_meta else song
@@ -774,7 +772,7 @@ class Brain:
                 recommendations,
                 allow_history_override=is_specific
             )
-            vibe_summary = vibe or "Valittu tunnelman mukaan"
+            vibe_summary = vibe or "Picked for the vibe"
             if selected_track:
                 self.last_recommendation = {
                     "track": selected_track, "vibe": vibe_summary, "query": desc}
@@ -786,8 +784,8 @@ class Brain:
             song = self.recommender.recommend_fallback()
             if song:
                 self.last_recommendation = {
-                    "track": song, "vibe": "Fallback-tunnelma", "query": desc}
-            return (song, "Fallback-tunnelma") if return_meta else song
+                    "track": song, "vibe": "Fallback vibe", "query": desc}
+            return (song, "Fallback vibe") if return_meta else song
 
     def recommend_songs(self, description, chat_context=None, count=3):
         """Recommend up to *count* tracks. Returns (tracks_list, vibe)."""
@@ -798,7 +796,7 @@ class Brain:
         if explicit:
             final = self.recommender.resolve_track(explicit) or explicit
             self.recommender.add_to_history(final)
-            vibe = f"Toivekappale: {final}"
+            vibe = f"Requested track: {final}"
             return [final], vibe
 
         if not self.llm:
@@ -810,14 +808,14 @@ class Brain:
                 if not extra or extra in tracks:
                     break
                 tracks.append(extra)
-            vibe = (f"Kuratoitu valikoima hakusanalle '{desc}'"
+            vibe = (f"Curated pick for '{desc}'"
                     if desc and not self._is_generic_description(desc)
-                    else "Kuratoitu klassinen tunnelma")
+                    else "Curated classic vibe")
             return tracks, vibe
 
         context_str = self._describe_chat_context(chat_context)
         system_content, user_content = self._build_dj_prompt(
-            desc or 'Suosittele hyvää kappaletta huoneeseen',
+            desc or 'Recommend a good song for the room',
             context_str,
             num_candidates=max(getattr(config, 'RECOMMENDER_NUM_CANDIDATES', 5), count))
         try:
@@ -835,11 +833,11 @@ class Brain:
             if not tracks:
                 tracks = [self.recommender.recommend_fallback()]
                 tracks = [t for t in tracks if t]
-            return tracks, (vibe or "Valittu tunnelman mukaan")
+            return tracks, (vibe or "Picked for the vibe")
         except Exception as e:
             print(f"⚠️ Multi-recommendation error: {e}.")
             track = self.recommender.recommend_fallback()
-            return ([track] if track else [], "Fallback-tunnelma")
+            return ([track] if track else [], "Fallback vibe")
 
 
     def generate_hourly_report(self, active_users, recent_transcripts):
@@ -850,18 +848,18 @@ class Brain:
         if recent_transcripts:
             transcript_text = "\n".join([f"- {t['user']}: {t['text']}" for t in recent_transcripts])
         else:
-            transcript_text = "Kukaan ei ole puhunut äskettäin."
+            transcript_text = "Nobody has spoken recently."
 
-        users_text = ", ".join(active_users) if active_users else "Kukaan muu ei ole täällä."
+        users_text = ", ".join(active_users) if active_users else "Nobody else is here."
 
         system_content = (
             f"{config.SYSTEM_PROMPT} "
-            f"Kello on tällä hetkellä {now}. Annat säännöllisen tunneittaisen tilannekatsauksen huoneelle. "
-            f"Mainitse nykyinen kellonaika, huomioi keitä huoneessa on ({users_text}), "
-            f"ja tiivistä tai kommentoi lyhyesti tunnelmaa viimeisten minuutin keskustelujen perusteella, jos niitä on.\n"
-            f"Pidä se lyhyenä (alle 4 lausetta), nokkelana ja hovimestarimaisena suomeksi."
+            f"The time is currently {now}. You give a regular hourly status update to the room. "
+            f"Mention the current time, note who is in the room ({users_text}), "
+            f"and briefly summarize or comment on the vibe based on the last few minutes of conversation, if any.\n"
+            f"Keep it short (under 4 sentences), witty, and butler-like, in English."
         )
-        user_content = f"Viimeaikainen keskustelu:\n{transcript_text}\n\nAnna tilannekatsaus."
+        user_content = f"Recent conversation:\n{transcript_text}\n\nGive the status update."
         messages = [
             {"role": "system", "content": system_content},
             {"role": "user", "content": user_content}
@@ -875,4 +873,4 @@ class Brain:
             return strip_thinking(output['choices'][0]['message']['content']).strip().replace('"', '')
         except Exception as e:
             print(f"Report generation error: {e}")
-            return f"Kello on {now}. Tilannetta ei voida arvioida käsittelyvirheen vuoksi."
+            return f"The time is {now}. Unable to assess the situation due to a processing error."

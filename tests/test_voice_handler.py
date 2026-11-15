@@ -46,7 +46,7 @@ class TestShutupKeywordHandling(unittest.TestCase):
         result = handler.handle("TestUser", "hello there")
         self.assertTrue(result)
         self.assertTrue(bot.listening_enabled)
-        bot.say_stream.assert_called_once_with("Käyttäjä TestUser sanoo: hello there", user="TestUser")
+        bot.say_stream.assert_called_once_with("User TestUser says: hello there", user="TestUser")
 
     def test_normal_command_does_not_disable_listening(self):
         handler, bot = _make_handler()
@@ -95,7 +95,7 @@ class TestShutupKeywordHandling(unittest.TestCase):
         result = handler.handle("TestUser", "obama who is the best player")
         self.assertTrue(result)
         bot.play.assert_not_called()
-        bot.say_stream.assert_called_once_with("Käyttäjä TestUser sanoo: who is the best player", user="TestUser")
+        bot.say_stream.assert_called_once_with("User TestUser says: who is the best player", user="TestUser")
 
     def test_word_boundary_prevents_false_positives(self):
         handler, bot = _make_handler()
@@ -103,7 +103,7 @@ class TestShutupKeywordHandling(unittest.TestCase):
         self.assertTrue(result)
         bot.play.assert_not_called()
         bot.play_file.assert_not_called()
-        bot.say_stream.assert_called_once_with("Käyttäjä TestUser sanoo: tell me about this profile and musician", user="TestUser")
+        bot.say_stream.assert_called_once_with("User TestUser says: tell me about this profile and musician", user="TestUser")
 
     def test_play_command_with_query_executes_music_play(self):
         handler, bot = _make_handler()

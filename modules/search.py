@@ -153,14 +153,14 @@ class WebSearcher:
         if not results:
             return ""
 
-        context_lines = [f"[Reaaliaikaiset verkkohaut kyselylle: '{query}']"]
+        context_lines = [f"[Real-time web search results for query: '{query}']"]
         for idx, res in enumerate(results, 1):
             context_lines.append(f"{idx}. {res['title']}")
-            context_lines.append(f"   Tiivistelmä: {res['snippet']}")
-            context_lines.append(f"   Lähde: {res['url']}")
+            context_lines.append(f"   Summary: {res['snippet']}")
+            context_lines.append(f"   Source: {res['url']}")
         context_lines.append(
-            "TÄRKEÄ OHJE: Perusta vastauksesi tiukasti yllä olevaan reaaliaikaiseen hakukontekstiin. "
-            "Älä arvaile tai keksi tosiasioita, joita hakutulokset eivät tue. Vastaa aina suomeksi."
+            "IMPORTANT: Base your answer strictly on the real-time search context above. "
+            "Do not guess or invent facts unsupported by the results. Always answer in English."
         )
 
         return "\n".join(context_lines)

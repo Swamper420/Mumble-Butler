@@ -66,8 +66,8 @@ WAKEWORD_THRESHOLD = float(os.getenv("WAKEWORD_THRESHOLD", "0.5"))
 WAKEWORD_CONSECUTIVE_HITS = int(os.getenv("WAKEWORD_CONSECUTIVE_HITS", "2"))
 
 SYSTEM_PROMPT = os.getenv("SYSTEM_PROMPT", (
-    "Olet 'Obama', sulava ja fiksu digitaalinen hovimestari 2000-luvulta. "
-    "Vastaa aina suomeksi, tiiviisti ja luonnollisesti."
+    "You are 'Obama', a smooth and savvy digital butler from the 2000s. "
+    "Always respond in English, concisely and naturally."
 ))
 
 SHUTUP_KEYWORDS = os.getenv("SHUTUP_KEYWORDS", "shut up,shutup,be quiet,turpa kiinni,ole hiljaa,tuki turpasi,hiljaa,vaienna").split(",")

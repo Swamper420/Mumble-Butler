@@ -116,7 +116,7 @@ class VoiceHandler:
             else:
                 self.bot.play_action_confirmation("THINK")
             # If no command matched, let the LLM answer
-            self.bot.say_stream(f"Käyttäjä {user} sanoo: {content}", user=user)
+            self.bot.say_stream(f"User {user} says: {content}", user=user)
 
         return True
 
