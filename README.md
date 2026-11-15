@@ -8,7 +8,7 @@ A voice-activated AI butler for Mumble. Listens for a wake word, transcribes spe
 |---|---|
 | 🎙️ **Speech-to-Text** | External REST STT API (`POST /api/v1/transcribe`) serving Whisper / CTranslate2 models (e.g. `RASMUS/whisper-large-v3-turbo-finnish-ct2`) |
 | 🔔 **Wake Word** | [openWakeWord](https://github.com/dscripka/openWakeWord) with real-time streaming detection |
-| 🧠 **LLM API** | External [Ollama](https://ollama.com) API integration supporting any model with streaming responses |
+| 🧠 **LLM API** | External [Ollama](https://ollama.com) API with streaming responses, `think` control + thinking-tag stripping (LFM3/Qwen3/R1 ready) |
 | 🗣️ **Text-to-Speech** | OpenAI-compatible TTS API with custom voice selection and sentence-level streaming |
 | 🎵 **Music** | YouTube playback, LLM DJ recommendations with best-match iTunes resolution, history-aware dedup with variety, instant fast-path for named tracks — all via [botamusique](https://github.com/azlux/botamusique) |
 | 💬 **Dual Interface** | Full command set via both voice and Mumble text chat |
@@ -30,7 +30,8 @@ uv sync                          # creates .venv and installs dependencies
 cp .env.example .env              # edit with your server details + Ollama settings
 
 # 3. Ensure Ollama is running and pull your preferred model
-ollama run gemma4-e2b
+ollama pull lfm3             # Liquid AI LFM3-1.7B (~1 GB, 256K context, recommended)
+# ollama run gemma4-e2b   # or any other Ollama model via OLLAMA_MODEL
 
 # 4. Run
 uv run python main.py
@@ -110,9 +111,12 @@ All settings via `.env` or environment variables. See [config.py](config.py) for
 | `MUMBLE_RECONNECT_DELAY` | `5` | Reconnect delay (seconds) |
 | **LLM** | | |
 | `OLLAMA_HOST` | `http://localhost:11434` | Ollama API endpoint address |
-| `OLLAMA_MODEL` | `gemma4-e2b` | Ollama model name |
+| `OLLAMA_MODEL` | `gemma4-e2b` | Ollama model name (`lfm3`, `qwen3:8b`, `deepseek-r1:8b`, …) |
+| `LLM_DISABLE_THINKING` | `True` | Send `"think": false` to Ollama; strip `<think>` blocks from outputs |
+| `OLLAMA_THINK` | | Explicit think override (`true`/`false`/`low`/`medium`/`high`/`max`); empty = derived from `LLM_DISABLE_THINKING` |
+| `LLM_TOP_K` / `LLM_TOP_P` / `LLM_REPEAT_PENALTY` | | Sampling overrides (LFM3 defaults to `top_k=50`, `repeat_penalty=1.1` when empty) |
 | `LLM_MAX_TOKENS` | `1024` | Max tokens per response |
-| `LLM_CONTEXT_SIZE` | `2000` | Context window size |
+| `LLM_CONTEXT_SIZE` | `2000` | Context window size (LFM3 supports up to 256K — raise if you have RAM/VRAM) |
 | **Speech Recognition** | | |
 | `STT_API_URL` | `http://localhost:8001` | STT REST API endpoint URL (`POST /api/v1/transcribe`) |
 | `STT_BEAM_SIZE` | `5` | Beam size for search decoding |

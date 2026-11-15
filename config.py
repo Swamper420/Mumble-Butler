@@ -25,11 +25,23 @@ OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "15m")
 OLLAMA_TIMEOUT = int(os.getenv("OLLAMA_TIMEOUT", "60"))
 OLLAMA_CONNECT_TIMEOUT = int(os.getenv("OLLAMA_CONNECT_TIMEOUT", "3"))
 LLM_DISABLE_THINKING = os.getenv("LLM_DISABLE_THINKING", "True").lower() == "true"
+# Explicit Ollama `think` override: "true"/"false"/"low"/"medium"/"high"/"max".
+# Empty (default) derives from LLM_DISABLE_THINKING (False when disabled).
+OLLAMA_THINK = os.getenv("OLLAMA_THINK", "").strip()
 LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", "1024"))
 LLM_CONTEXT_SIZE = int(os.getenv("LLM_CONTEXT_SIZE", "2048"))
 LLM_TEMPERATURE = float(os.getenv("LLM_TEMPERATURE", "0.7"))
 LLM_MAX_HISTORY = int(os.getenv("LLM_MAX_HISTORY", "20"))
 OLLAMA_THINK_BUFFER = int(os.getenv("OLLAMA_THINK_BUFFER", "1024"))
+# Optional sampling overrides passed through to Ollama `options`.
+# Empty = Ollama default, except LFM3 models which fall back to Liquid's
+# recommended top_k=50 / repeat_penalty=1.1 for general chat.
+_LLM_TOP_K_ENV = os.getenv("LLM_TOP_K", "").strip()
+LLM_TOP_K = int(_LLM_TOP_K_ENV) if _LLM_TOP_K_ENV else None
+_LLM_TOP_P_ENV = os.getenv("LLM_TOP_P", "").strip()
+LLM_TOP_P = float(_LLM_TOP_P_ENV) if _LLM_TOP_P_ENV else None
+_LLM_REPEAT_PENALTY_ENV = os.getenv("LLM_REPEAT_PENALTY", "").strip()
+LLM_REPEAT_PENALTY = float(_LLM_REPEAT_PENALTY_ENV) if _LLM_REPEAT_PENALTY_ENV else None
 WEB_SEARCH_ENABLED = os.getenv("WEB_SEARCH_ENABLED", "True").lower() == "true"
 WEB_SEARCH_MAX_RESULTS = int(os.getenv("WEB_SEARCH_MAX_RESULTS", "3"))
 

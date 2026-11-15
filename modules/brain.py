@@ -13,6 +13,176 @@ except ImportError:
     LLM_AVAILABLE = False
 
 
+# Tags used by reasoning models (DeepSeek-R1, Qwen3, LFM3, ...) to wrap
+# internal thinking. LFM3 uses <think>...</think>; cover common variants and
+# be tolerant of split/case differences because streaming chunks can cut a
+# tag in half and Liquid notes think-disable can be inconsistent.
+_THINK_TAGS = ("think", "thinking", "reasoning", "thought")
+_THINK_BLOCK_RE = re.compile(
+    r"<\s*(?:think|thinking|reasoning|thought)\b[^>]*>.*?</\s*(?:think|thinking|reasoning|thought)\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+_THINK_OPEN_RE = re.compile(
+    r"<\s*(?:think|thinking|reasoning|thought)\b[^>]*>", re.IGNORECASE
+)
+_THINK_CLOSE_RE = re.compile(
+    r"</\s*(?:think|thinking|reasoning|thought)\s*>", re.IGNORECASE
+)
+_THINK_TRAIL_RE = re.compile(
+    r"<\s*(?:think|thinking|reasoning|thought)\b[^>]*>.*$",
+    re.IGNORECASE | re.DOTALL,
+)
+_LONE_THINK_TAG_RE = re.compile(
+    r"</?\s*(?:think|thinking|reasoning|thought)\b[^>]*>", re.IGNORECASE
+)
+
+
+def _is_lfm_model(model_name: str) -> bool:
+    """True when the configured Ollama model is in the LFM family (LFM3+)."""
+    return "lfm" in (model_name or "").lower()
+
+
+def _think_param():
+    """Resolve the Ollama ``think`` request parameter.
+
+    ``OLLAMA_THINK`` wins when set (true/false/low/medium/high/max).
+    Otherwise ``LLM_DISABLE_THINKING=True`` maps to ``False`` so reasoning
+    models (incl. LFM3, which thinks by default) answer directly.
+    """
+    override = getattr(config, 'OLLAMA_THINK', '') or ''
+    override = str(override).strip().lower()
+    if override in ('false', '0', 'no', 'off', 'none', 'disable', 'disabled'):
+        return False
+    if override in ('true', '1', 'yes', 'on', 'enable', 'enabled'):
+        return True
+    if override in ('low', 'medium', 'high', 'max'):
+        return override
+    if getattr(config, 'LLM_DISABLE_THINKING', True):
+        return False
+    return True
+
+
+def _model_options(temperature=None):
+    """Build the Ollama ``options`` dict, with LFM3-tuned sampling defaults."""
+    model_name = getattr(config, 'OLLAMA_MODEL', '')
+    options = {
+        "num_predict": None,  # filled in by caller
+        "num_ctx": getattr(config, 'LLM_CONTEXT_SIZE', 2048),
+        "temperature": temperature
+        if temperature is not None
+        else getattr(config, 'LLM_TEMPERATURE', 0.7),
+    }
+    top_k = getattr(config, 'LLM_TOP_K', None)
+    if top_k is None and _is_lfm_model(model_name):
+        top_k = 50  # Liquid's recommendation for LFM3 general chat/tool use
+    if top_k is not None:
+        options["top_k"] = top_k
+    top_p = getattr(config, 'LLM_TOP_P', None)
+    if top_p is not None:
+        options["top_p"] = top_p
+    repeat_penalty = getattr(config, 'LLM_REPEAT_PENALTY', None)
+    if repeat_penalty is None and _is_lfm_model(model_name):
+        repeat_penalty = 1.1  # Liquid's recommendation for LFM3
+    if repeat_penalty is not None:
+        options["repeat_penalty"] = repeat_penalty
+    return options
+
+
+def strip_thinking(text: str) -> str:
+    """Remove reasoning blocks (``<think>...</think>`` etc.) from LLM output.
+
+    Always strips (not gated on config) so a model that ignores the
+    ``think: false`` request flag (LFM3 is documented to do this on
+    reasoning-heavy prompts) can never leak chain-of-thought into chat/TTS.
+    """
+    if not text:
+        return ""
+    cleaned = _THINK_BLOCK_RE.sub("", text)
+    # Drop a trailing unclosed block (truncated stream / missing close tag).
+    cleaned = _THINK_TRAIL_RE.sub("", cleaned)
+    # Remove any lone leftover tags.
+    cleaned = _LONE_THINK_TAG_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
+class _ThinkingFilter:
+    """Stateful streaming filter that suppresses ``<think>`` blocks.
+
+    Tags may be split across chunks, so raw tokens are buffered and only
+    visible text is emitted. Thinking content (including partial tags) is
+    held back until a closing tag either completes or is proven absent at
+    end-of-stream.
+    """
+
+    def __init__(self):
+        self._buf = ""
+        self._in_think = False
+
+    def _partial_tag_tail(self, s: str) -> int:
+        """Length of a trailing fragment that could become a think tag."""
+        lt = s.rfind("<")
+        if lt == -1:
+            return 0
+        tail = s[lt:]
+        # A complete tag in the tail is handled by the regexes, not here.
+        if ">" in tail:
+            return 0
+        probe = (tail + ">>>>>>>>").lower()
+        for tag in _THINK_TAGS:
+            if (f"<{tag}".startswith(tail.lower())
+                    or f"</{tag}".startswith(tail.lower())
+                    or probe.startswith(f"<{tag}")
+                    or probe.startswith(f"</{tag}")):
+                return len(tail)
+        # Bare "<" or "</" could still start a tag in the next chunk.
+        if tail in ("<", "</"):
+            return len(tail)
+        return 0
+
+    def feed(self, token: str) -> str:
+        self._buf += token or ""
+        out = []
+        while True:
+            if not self._in_think:
+                m = _THINK_OPEN_RE.search(self._buf)
+                if m:
+                    out.append(self._buf[:m.start()])
+                    self._buf = self._buf[m.end():]
+                    self._in_think = True
+                    continue
+                hold = self._partial_tag_tail(self._buf)
+                if hold:
+                    out.append(self._buf[:-hold])
+                    self._buf = self._buf[-hold:]
+                else:
+                    out.append(self._buf)
+                    self._buf = ""
+                break
+            else:
+                m = _THINK_CLOSE_RE.search(self._buf)
+                if m:
+                    self._buf = self._buf[m.end():]
+                    self._in_think = False
+                    continue
+                hold = self._partial_tag_tail(self._buf)
+                if hold and hold < len(self._buf):
+                    # Keep only a possible closing-tag prefix; the rest is
+                    # thinking content and is discarded.
+                    self._buf = self._buf[-hold:]
+                elif not hold:
+                    self._buf = ""
+                break
+        return "".join(out)
+
+    def flush(self) -> str:
+        """End-of-stream: emit visible remainder, drop unclosed thinking."""
+        if self._in_think:
+            return ""
+        remainder = self._buf
+        self._buf = ""
+        return _LONE_THINK_TAG_RE.sub("", remainder)
+
+
 class Brain:
     def __init__(self):
         self.llm = None
@@ -107,20 +277,18 @@ class Brain:
         host = getattr(config, 'OLLAMA_HOST', 'http://localhost:11434').rstrip('/')
         url = f"{host}/api/chat"
         keep_alive = getattr(config, 'OLLAMA_KEEP_ALIVE', '15m')
-        context_size = getattr(config, 'LLM_CONTEXT_SIZE', 2048)
-        default_temp = getattr(config, 'LLM_TEMPERATURE', 0.7)
         timeout = getattr(config, 'OLLAMA_TIMEOUT', 60)
+
+        options = _model_options(temperature)
+        options["num_predict"] = num_predict
 
         payload = {
             "model": getattr(config, 'OLLAMA_MODEL', 'gemma4-e2b'),
             "messages": messages,
             "stream": False,
             "keep_alive": keep_alive,
-            "options": {
-                "num_predict": num_predict,
-                "num_ctx": context_size,
-                "temperature": temperature if temperature is not None else default_temp
-            }
+            "think": _think_param(),
+            "options": options,
         }
         if stop:
             payload["options"]["stop"] = stop
@@ -128,7 +296,10 @@ class Brain:
         response = (self.session or requests).post(url, json=payload, timeout=timeout)
         response.raise_for_status()
         data = response.json()
+        # NB: when thinking is enabled Ollama returns it separately in
+        # message["thinking"]; only message["content"] is the answer.
         content = data.get("message", {}).get("content", "")
+        content = strip_thinking(content)
         return {"choices": [{"message": {"content": content}}]}
 
     def _build_search_context(self, user_prompt: str, search_context: str = None) -> str:
@@ -151,6 +322,10 @@ class Brain:
 
         now = datetime.now().strftime('%H:%M')
         base_system = self.dynamic_prompt or config.SYSTEM_PROMPT
+
+        if getattr(config, 'LLM_DISABLE_THINKING', True):
+            base_system += (" Vastaa suoraan ilman <think>-lohkoja tai sisäistä päättelyä"
+                            " (never output thinking blocks or chain-of-thought).")
 
         web_context = self._build_search_context(user_prompt, search_context)
         if web_context:
@@ -179,6 +354,7 @@ class Brain:
             # Clean tags
             for t in ["<|im_start|>", "<|im_end|>", "<start_of_turn>", "<end_of_turn>"]:
                 text = text.replace(t, "")
+            text = strip_thinking(text)
             response = text.strip().replace('"', '').replace("Obama:", "")
 
             self._update_history(user_prompt, response)
@@ -196,6 +372,10 @@ class Brain:
 
         now = datetime.now().strftime('%H:%M')
         base_system = self.dynamic_prompt or config.SYSTEM_PROMPT
+
+        if getattr(config, 'LLM_DISABLE_THINKING', True):
+            base_system += (" Vastaa suoraan ilman <think>-lohkoja tai sisäistä päättelyä"
+                            " (never output thinking blocks or chain-of-thought).")
 
         web_context = self._build_search_context(user_prompt, search_context)
         if web_context:
@@ -215,6 +395,7 @@ class Brain:
 
         try:
             complete_response = ""
+            think_filter = _ThinkingFilter()
 
             if hasattr(self.llm, 'create_chat_completion'):
                 output = self.llm.create_chat_completion(
@@ -235,28 +416,32 @@ class Brain:
                         token = token.replace(t, "")
                     token = token.replace("Obama:", "")
                     if token:
-                        complete_response += token
-                        yield token
+                        visible = think_filter.feed(token)
+                        if visible:
+                            complete_response += visible
+                            yield visible
+                tail = think_filter.flush()
+                if tail:
+                    complete_response += tail
+                    yield tail
             else:
                 num_predict = max_tokens
 
                 host = getattr(config, 'OLLAMA_HOST', 'http://localhost:11434').rstrip('/')
                 url = f"{host}/api/chat"
                 keep_alive = getattr(config, 'OLLAMA_KEEP_ALIVE', '15m')
-                context_size = getattr(config, 'LLM_CONTEXT_SIZE', 2048)
-                default_temp = getattr(config, 'LLM_TEMPERATURE', 0.7)
                 timeout = getattr(config, 'OLLAMA_TIMEOUT', 60)
+
+                options = _model_options()
+                options["num_predict"] = num_predict
 
                 payload = {
                     "model": getattr(config, 'OLLAMA_MODEL', 'gemma4-e2b'),
                     "messages": messages,
                     "stream": True,
                     "keep_alive": keep_alive,
-                    "options": {
-                        "num_predict": num_predict,
-                        "num_ctx": context_size,
-                        "temperature": default_temp
-                    }
+                    "think": _think_param(),
+                    "options": options,
                 }
                 if stop:
                     payload["options"]["stop"] = stop
@@ -271,6 +456,8 @@ class Brain:
                         chunk = json.loads(line.decode('utf-8'))
                     except Exception:
                         continue
+                    # Thinking arrives separately in message["thinking"] when
+                    # enabled; only message["content"] is the spoken answer.
                     token = chunk.get('message', {}).get('content', '')
                     if not token:
                         continue
@@ -278,10 +465,17 @@ class Brain:
                         token = token.replace(t, "")
                     token = token.replace("Obama:", "")
                     if token:
-                        complete_response += token
-                        yield token
+                        visible = think_filter.feed(token)
+                        if visible:
+                            complete_response += visible
+                            yield visible
 
-            final = complete_response.strip().replace('"', '')
+                tail = think_filter.flush()
+                if tail:
+                    complete_response += tail
+                    yield tail
+
+            final = strip_thinking(complete_response).strip().replace('"', '')
             self._update_history(user_prompt, final)
         except Exception as e:
             yield f"Virhe ajattelussa: {e}"
@@ -337,6 +531,10 @@ class Brain:
         vibe = ""
         recommendations = []
 
+        if not llm_output:
+            return intent, vibe, recommendations
+
+        llm_output = strip_thinking(llm_output)
         if not llm_output:
             return intent, vibe, recommendations
 
@@ -555,7 +753,7 @@ class Brain:
                 temperature=getattr(config, 'RECOMMENDER_LLM_TEMPERATURE', 0.8)
             )
 
-            llm_text = output['choices'][0]['message']['content'].strip()
+            llm_text = strip_thinking(output['choices'][0]['message']['content']).strip()
             intent, vibe, recommendations = self.parse_recommendation_output(llm_text)
 
             print(f"🎵 Recommendation Intent: {intent}, Vibe: {vibe}")
@@ -629,7 +827,7 @@ class Brain:
                     {"role": "user", "content": user_content}],
                 max_tokens=getattr(config, 'RECOMMENDER_LLM_TOKENS', 400),
                 temperature=getattr(config, 'RECOMMENDER_LLM_TEMPERATURE', 0.8))
-            llm_text = output['choices'][0]['message']['content'].strip()
+            llm_text = strip_thinking(output['choices'][0]['message']['content']).strip()
             intent, vibe, recommendations = self.parse_recommendation_output(llm_text)
             tracks = self.recommender.get_recommendations(
                 recommendations, count=count,
@@ -674,7 +872,7 @@ class Brain:
                 messages=messages,
                 max_tokens=350
             )
-            return output['choices'][0]['message']['content'].strip().replace('"', '')
+            return strip_thinking(output['choices'][0]['message']['content']).strip().replace('"', '')
         except Exception as e:
             print(f"Report generation error: {e}")
             return f"Kello on {now}. Tilannetta ei voida arvioida käsittelyvirheen vuoksi."
