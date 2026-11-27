@@ -23,10 +23,15 @@ class WebSearcher:
 
     def should_search(self, prompt: str) -> bool:
         """Determine if a prompt likely requires or benefits from real-time web search."""
-        if not self.enabled:
+        if not self.enabled or not prompt:
             return False
 
-        prompt_lower = prompt.lower().strip()
+        # Strip conversational prefixes like "User Joe says:" / "Käyttäjä Joe sanoo:" and wakewords
+        cleaned = CLEAN_USER_PREFIX.sub('', prompt).strip()
+        cleaned = CLEAN_WAKEWORD.sub('', cleaned).strip()
+        prompt_lower = cleaned.lower().strip()
+        if not prompt_lower:
+            return False
 
         # Exclude trivial small talk / greetings / conversational queries / math
         small_talk = [
@@ -50,7 +55,7 @@ class WebSearcher:
         if re.search(r'^\s*(what\s+is\s+|mikä\s+on\s+)?\d+[\s\+\-\*\/\^]+\d+\s*\??$', prompt_lower):
             return False
 
-        # Direct search & real-time factual keywords
+        # Direct search & real-time factual keywords (word-boundary matched)
         explicit_triggers = [
             "search", "google", "look up", "find info", "browse",
             "weather", "news", "score", "stock price", "who won", "latest", "today",
@@ -60,7 +65,7 @@ class WebSearcher:
             "kuka voitti", "uusin", "tänään", "nykyinen", "julkaisupäivä",
             "pääkaupunki", "presidentti", "pääministeri", "aikataulu"
         ]
-        if any(trig in prompt_lower for trig in explicit_triggers):
+        if any(re.search(r'\b' + re.escape(trig) + r'\b', prompt_lower) for trig in explicit_triggers):
             return True
 
         # Factual query triggers
@@ -72,14 +77,14 @@ class WebSearcher:
         if prompt_lower.startswith(factual_questions):
             return True
 
-        # Topic indicators
+        # Topic indicators (word-boundary matched)
         topic_keywords = [
             "weather", "news", "score", "stock", "crypto", "election",
             "patch", "specs", "location", "address", "release date",
             "sää", "uutiset", "tulokset", "osakkeet", "kryptot", "vaalit",
             "sijainti", "osoite", "julkaisupäivä"
         ]
-        if any(kw in prompt_lower for kw in topic_keywords):
+        if any(re.search(r'\b' + re.escape(kw) + r'\b', prompt_lower) for kw in topic_keywords):
             return True
 
         return False

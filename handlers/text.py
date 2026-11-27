@@ -181,8 +181,8 @@ class TextHandler:
                 results = self.bot.brain.searcher.search(arg)
                 search_ctx = self.bot.brain.searcher.format_search_context(arg, results)
                 if results:
-                    summary_prompt = f"Summarize the following search results for the query '{arg}' in English:\n\n{search_ctx}"
-                    self.bot.say_stream(summary_prompt, user=sender['name'])
+                    summary_prompt = f"Summarize the search results for '{arg}' concisely in English."
+                    self.bot.say_stream(summary_prompt, user=sender['name'], search_context=search_ctx)
                 else:
                     self.bot.send_chat(f"Hakutuloksia ei löytynyt hakusanalle '{arg}'.")
             else:

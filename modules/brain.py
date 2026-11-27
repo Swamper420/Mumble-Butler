@@ -42,13 +42,16 @@ def _is_lfm_model(model_name: str) -> bool:
     return "lfm" in (model_name or "").lower()
 
 
-def _think_param():
+def _think_param(disable_thinking=None):
     """Resolve the Ollama ``think`` request parameter.
 
-    ``OLLAMA_THINK`` wins when set (true/false/low/medium/high/max).
-    Otherwise ``LLM_DISABLE_THINKING=True`` maps to ``False`` so reasoning
-    models (incl. LFM3, which thinks by default) answer directly.
+    Per-call ``disable_thinking`` wins when explicitly passed.
+    Next, ``OLLAMA_THINK`` wins when set (true/false/low/medium/high/max).
+    Otherwise ``LLM_DISABLE_THINKING=True`` maps to ``False``; when thinking is
+    enabled, returns ``True``.
     """
+    if disable_thinking is not None:
+        return not bool(disable_thinking)
     override = getattr(config, 'OLLAMA_THINK', '') or ''
     override = str(override).strip().lower()
     if override in ('false', '0', 'no', 'off', 'none', 'disable', 'disabled'):
@@ -57,34 +60,39 @@ def _think_param():
         return True
     if override in ('low', 'medium', 'high', 'max'):
         return override
-    if getattr(config, 'LLM_DISABLE_THINKING', True):
+    if getattr(config, 'LLM_DISABLE_THINKING', False):
         return False
     return True
 
 
 def _model_options(temperature=None):
-    """Build the Ollama ``options`` dict, with LFM3-tuned sampling defaults."""
-    model_name = getattr(config, 'OLLAMA_MODEL', '')
+    """Build the Ollama ``options`` dict with anti-repetition & LFM3-friendly defaults."""
     options = {
         "num_predict": None,  # filled in by caller
-        "num_ctx": getattr(config, 'LLM_CONTEXT_SIZE', 2048),
+        "num_ctx": getattr(config, 'LLM_CONTEXT_SIZE', 8192),
         "temperature": temperature
         if temperature is not None
-        else getattr(config, 'LLM_TEMPERATURE', 0.7),
+        else getattr(config, 'LLM_TEMPERATURE', 0.4),
     }
     top_k = getattr(config, 'LLM_TOP_K', None)
-    if top_k is None and _is_lfm_model(model_name):
-        top_k = 50  # Liquid's recommendation for LFM3 general chat/tool use
-    if top_k is not None:
-        options["top_k"] = top_k
+    if top_k is None:
+        top_k = 50
+    options["top_k"] = top_k
+
     top_p = getattr(config, 'LLM_TOP_P', None)
-    if top_p is not None:
-        options["top_p"] = top_p
+    if top_p is None:
+        top_p = 0.9
+    options["top_p"] = top_p
+
     repeat_penalty = getattr(config, 'LLM_REPEAT_PENALTY', None)
-    if repeat_penalty is None and _is_lfm_model(model_name):
-        repeat_penalty = 1.1  # Liquid's recommendation for LFM3
-    if repeat_penalty is not None:
-        options["repeat_penalty"] = repeat_penalty
+    if repeat_penalty is None:
+        repeat_penalty = 1.1
+    options["repeat_penalty"] = repeat_penalty
+
+    repeat_last_n = getattr(config, 'LLM_REPEAT_LAST_N', None)
+    if repeat_last_n is None:
+        repeat_last_n = 128
+    options["repeat_last_n"] = repeat_last_n
     return options
 
 
@@ -92,12 +100,22 @@ def strip_thinking(text: str) -> str:
     """Remove reasoning blocks (``<think>...</think>`` etc.) from LLM output.
 
     Always strips (not gated on config) so a model that ignores the
-    ``think: false`` request flag (LFM3 is documented to do this on
-    reasoning-heavy prompts) can never leak chain-of-thought into chat/TTS.
+    ``think: false`` request flag—or emits a draft followed by a stray
+    closing ``</think>`` and then repeats the answer (as LFM3 does under
+    ``think: false``)—can never leak chain-of-thought or duplicate text
+    into chat/TTS.
     """
     if not text:
         return ""
     cleaned = _THINK_BLOCK_RE.sub("", text)
+    # Handle stray closing tags (e.g. "draft...</think>final answer"):
+    # keep the final answer after the last closing tag if non-empty,
+    # otherwise fall back to what came before it.
+    if _THINK_CLOSE_RE.search(cleaned):
+        parts = _THINK_CLOSE_RE.split(cleaned)
+        after = parts[-1].strip()
+        before = " ".join(p.strip() for p in parts[:-1] if p.strip()).strip()
+        cleaned = after if after else before
     # Drop a trailing unclosed block (truncated stream / missing close tag).
     cleaned = _THINK_TRAIL_RE.sub("", cleaned)
     # Remove any lone leftover tags.
@@ -196,6 +214,7 @@ class Brain:
         # Initialize memory state from config (defaults to False if not set)
         self.memory_enabled = getattr(config, 'MEMORY_ENABLED', False)
         self.dynamic_prompt = None
+        self._think_param_supported = None
 
         if LLM_AVAILABLE:
             self.check_connection()
@@ -227,7 +246,85 @@ class Brain:
 
 
 
-    def _chat_completion(self, messages, max_tokens=None, temperature=None, stop=None):
+    @staticmethod
+    def _clean_response_text(text: str) -> str:
+        """Strip thinking blocks/stray close tags, chat template tokens, and speaker prefixes."""
+        cleaned = strip_thinking(text)
+        for tok in (
+            "<|im_start|>", "<|im_end|>", "<|startoftext|>",
+            "<start_of_turn>", "<end_of_turn>",
+        ):
+            cleaned = cleaned.replace(tok, "")
+        cleaned = cleaned.strip()
+        cleaned = re.sub(r'^(?:Obama|Assistant)\s*:\s*', '', cleaned, flags=re.IGNORECASE)
+        return cleaned.strip().replace('"', '')
+
+    def _build_ollama_payload(
+        self,
+        messages,
+        max_tokens=None,
+        temperature=None,
+        stop=None,
+        stream=False,
+        disable_thinking=None,
+    ):
+        """Construct a consistent Ollama /api/chat payload with thinking budget & sampling options."""
+        if max_tokens is None:
+            max_tokens = getattr(config, 'LLM_MAX_TOKENS', 512)
+
+        think_val = _think_param(disable_thinking=disable_thinking)
+        think_buffer = getattr(config, 'OLLAMA_THINK_BUFFER', 1024)
+        if think_val is False:
+            num_predict = max_tokens
+        else:
+            num_predict = max_tokens + think_buffer if think_buffer else max_tokens
+
+        keep_alive = getattr(config, 'OLLAMA_KEEP_ALIVE', '15m')
+        options = _model_options(temperature)
+        options["num_predict"] = num_predict
+        if stop:
+            options["stop"] = stop
+
+        payload = {
+            "model": getattr(config, 'OLLAMA_MODEL', 'gemma4-e2b'),
+            "messages": messages,
+            "stream": stream,
+            "keep_alive": keep_alive,
+            "options": options,
+        }
+        # Only send explicit "think" when disabling or using a level override,
+        # and skip if we already discovered this model rejects "think" (HTTP 400).
+        if self._think_param_supported is not False:
+            if think_val is False or isinstance(think_val, str):
+                payload["think"] = think_val
+
+        return payload
+
+    def _post_ollama(self, payload, stream=False):
+        """POST to Ollama /api/chat, retrying without 'think' on HTTP 400."""
+        host = getattr(config, 'OLLAMA_HOST', 'http://localhost:11434').rstrip('/')
+        url = f"{host}/api/chat"
+        timeout = getattr(config, 'OLLAMA_TIMEOUT', 60)
+        client = self.session or requests
+
+        response = client.post(url, json=payload, stream=stream, timeout=timeout)
+        if response.status_code == 400 and "think" in payload:
+            response.close()
+            self._think_param_supported = False
+            fallback_payload = dict(payload)
+            fallback_payload.pop("think", None)
+            response = client.post(url, json=fallback_payload, stream=stream, timeout=timeout)
+        response.raise_for_status()
+        return response
+
+    def _chat_completion(
+        self,
+        messages,
+        max_tokens=None,
+        temperature=None,
+        stop=None,
+        disable_thinking=None,
+    ):
         """Send chat completion request to Ollama API or handle test mocks.
 
         Supports three backends (checked in order):
@@ -272,30 +369,20 @@ class Brain:
         if callable(self.llm):
             return self.llm(messages=messages, max_tokens=max_tokens)
 
-        num_predict = max_tokens
+        payload = self._build_ollama_payload(
+            messages=messages,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            stop=stop,
+            stream=False,
+            disable_thinking=disable_thinking,
+        )
 
-        host = getattr(config, 'OLLAMA_HOST', 'http://localhost:11434').rstrip('/')
-        url = f"{host}/api/chat"
-        keep_alive = getattr(config, 'OLLAMA_KEEP_ALIVE', '15m')
-        timeout = getattr(config, 'OLLAMA_TIMEOUT', 60)
-
-        options = _model_options(temperature)
-        options["num_predict"] = num_predict
-
-        payload = {
-            "model": getattr(config, 'OLLAMA_MODEL', 'gemma4-e2b'),
-            "messages": messages,
-            "stream": False,
-            "keep_alive": keep_alive,
-            "think": _think_param(),
-            "options": options,
-        }
-        if stop:
-            payload["options"]["stop"] = stop
-
-        response = (self.session or requests).post(url, json=payload, timeout=timeout)
-        response.raise_for_status()
-        data = response.json()
+        response = self._post_ollama(payload, stream=False)
+        try:
+            data = response.json()
+        finally:
+            response.close()
         # NB: when thinking is enabled Ollama returns it separately in
         # message["thinking"]; only message["content"] is the answer.
         content = data.get("message", {}).get("content", "")
@@ -314,16 +401,11 @@ class Brain:
                 return self.searcher.format_search_context(user_prompt, results)
         return ""
 
-    def generate_response(self, user_prompt: str, max_tokens=None, stop=None, search_context=None) -> str:
-        if not self.llm: return "My brain is offline."
-
-        if max_tokens is None:
-            max_tokens = getattr(config, 'LLM_MAX_TOKENS', 512)
-
+    def _build_chat_messages(self, user_prompt: str, search_context: str = None):
         now = datetime.now().strftime('%H:%M')
         base_system = self.dynamic_prompt or config.SYSTEM_PROMPT
 
-        if getattr(config, 'LLM_DISABLE_THINKING', True):
+        if _think_param() is False:
             base_system += " Never output thinking blocks or chain-of-thought; answer directly."
 
         web_context = self._build_search_context(user_prompt, search_context)
@@ -338,9 +420,19 @@ class Brain:
         if self.memory_enabled:
             with self.lock:
                 for msg in self.history:
-                    messages.append({"role": msg["role"], "content": msg["content"]})
+                    if msg.get("content"):
+                        messages.append({"role": msg["role"], "content": msg["content"]})
 
         messages.append({"role": "user", "content": user_prompt})
+        return messages
+
+    def generate_response(self, user_prompt: str, max_tokens=None, stop=None, search_context=None) -> str:
+        if not self.llm: return "My brain is offline."
+
+        if max_tokens is None:
+            max_tokens = getattr(config, 'LLM_MAX_TOKENS', 512)
+
+        messages = self._build_chat_messages(user_prompt, search_context)
 
         try:
             output = self._chat_completion(
@@ -350,11 +442,7 @@ class Brain:
             )
 
             text = output['choices'][0]['message']['content']
-            # Clean tags
-            for t in ["<|im_start|>", "<|im_end|>", "<start_of_turn>", "<end_of_turn>"]:
-                text = text.replace(t, "")
-            text = strip_thinking(text)
-            response = text.strip().replace('"', '').replace("Obama:", "")
+            response = self._clean_response_text(text)
 
             self._update_history(user_prompt, response)
             return response
@@ -369,31 +457,10 @@ class Brain:
         if max_tokens is None:
             max_tokens = getattr(config, 'LLM_MAX_TOKENS', 512)
 
-        now = datetime.now().strftime('%H:%M')
-        base_system = self.dynamic_prompt or config.SYSTEM_PROMPT
-
-        if getattr(config, 'LLM_DISABLE_THINKING', True):
-            base_system += " Never output thinking blocks or chain-of-thought; answer directly."
-
-        web_context = self._build_search_context(user_prompt, search_context)
-        if web_context:
-            full_system = f"{base_system}\nContext: The time is {now}.\n\n{web_context}"
-        else:
-            full_system = f"{base_system}\nContext: The time is {now}."
-
-        messages = [
-            {"role": "system", "content": full_system}
-        ]
-        if self.memory_enabled:
-            with self.lock:
-                for msg in self.history:
-                    messages.append({"role": msg["role"], "content": msg["content"]})
-
-        messages.append({"role": "user", "content": user_prompt})
+        messages = self._build_chat_messages(user_prompt, search_context)
 
         try:
-            complete_response = ""
-            think_filter = _ThinkingFilter()
+            raw_chunks = []
 
             if hasattr(self.llm, 'create_chat_completion'):
                 output = self.llm.create_chat_completion(
@@ -408,80 +475,44 @@ class Brain:
                         continue
                     delta = choices[0].get('delta', {})
                     token = delta.get('content', '')
-                    if not token:
-                        continue
-                    for t in ["<|im_start|>", "<|im_end|>", "<start_of_turn>", "<end_of_turn>"]:
-                        token = token.replace(t, "")
-                    token = token.replace("Obama:", "")
                     if token:
-                        visible = think_filter.feed(token)
-                        if visible:
-                            complete_response += visible
-                            yield visible
-                tail = think_filter.flush()
-                if tail:
-                    complete_response += tail
-                    yield tail
+                        raw_chunks.append(token)
             else:
-                num_predict = max_tokens
+                payload = self._build_ollama_payload(
+                    messages=messages,
+                    max_tokens=max_tokens,
+                    stop=stop,
+                    stream=True,
+                )
 
-                host = getattr(config, 'OLLAMA_HOST', 'http://localhost:11434').rstrip('/')
-                url = f"{host}/api/chat"
-                keep_alive = getattr(config, 'OLLAMA_KEEP_ALIVE', '15m')
-                timeout = getattr(config, 'OLLAMA_TIMEOUT', 60)
+                response = self._post_ollama(payload, stream=True)
+                try:
+                    for line in response.iter_lines():
+                        if not line:
+                            continue
+                        try:
+                            chunk = json.loads(line.decode('utf-8'))
+                        except Exception:
+                            continue
+                        # Thinking arrives separately in message["thinking"] when
+                        # enabled; only message["content"] is the spoken answer.
+                        token = chunk.get('message', {}).get('content', '')
+                        if token:
+                            raw_chunks.append(token)
+                finally:
+                    response.close()
 
-                options = _model_options()
-                options["num_predict"] = num_predict
-
-                payload = {
-                    "model": getattr(config, 'OLLAMA_MODEL', 'gemma4-e2b'),
-                    "messages": messages,
-                    "stream": True,
-                    "keep_alive": keep_alive,
-                    "think": _think_param(),
-                    "options": options,
-                }
-                if stop:
-                    payload["options"]["stop"] = stop
-
-                response = (self.session or requests).post(url, json=payload, stream=True, timeout=timeout)
-                response.raise_for_status()
-
-                for line in response.iter_lines():
-                    if not line:
-                        continue
-                    try:
-                        chunk = json.loads(line.decode('utf-8'))
-                    except Exception:
-                        continue
-                    # Thinking arrives separately in message["thinking"] when
-                    # enabled; only message["content"] is the spoken answer.
-                    token = chunk.get('message', {}).get('content', '')
-                    if not token:
-                        continue
-                    for t in ["<|im_start|>", "<|im_end|>", "<start_of_turn>", "<end_of_turn>"]:
-                        token = token.replace(t, "")
-                    token = token.replace("Obama:", "")
-                    if token:
-                        visible = think_filter.feed(token)
-                        if visible:
-                            complete_response += visible
-                            yield visible
-
-                tail = think_filter.flush()
-                if tail:
-                    complete_response += tail
-                    yield tail
-
-            final = strip_thinking(complete_response).strip().replace('"', '')
-            self._update_history(user_prompt, final)
+            final = self._clean_response_text("".join(raw_chunks))
+            if final:
+                self._update_history(user_prompt, final)
+                yield final
         except Exception as e:
             yield f"Thinking error: {e}"
 
-    def generate_response_stream_async(self, user_prompt: str, queue, loop):
+    def generate_response_stream_async(self, user_prompt: str, queue, loop, search_context=None):
         """Runs in a background thread, puts tokens into the queue."""
         try:
-            generator = self.generate_response_stream(user_prompt)
+            generator = self.generate_response_stream(user_prompt, search_context=search_context)
             for token in generator:
                 loop.call_soon_threadsafe(queue.put_nowait, token)
         except Exception as e:
@@ -492,13 +523,23 @@ class Brain:
     def _update_history(self, user, ai):
         if not self.memory_enabled:
             return
+        if not user or not ai or not str(ai).strip():
+            return
+        ai_clean = str(ai).strip()
+        if ai_clean.startswith(("Thinking error:", "Virhe ajattelussa:")):
+            return
 
         max_hist = getattr(config, 'LLM_MAX_HISTORY', 20)
+        context_size = getattr(config, 'LLM_CONTEXT_SIZE', 8192)
+        max_hist_chars = max(1000, int(context_size * 1.5))
+
         with self.lock:
             self.history.append({"role": "user", "content": user})
-            self.history.append({"role": "assistant", "content": ai})
+            self.history.append({"role": "assistant", "content": ai_clean})
             if len(self.history) > max_hist:
                 self.history = self.history[-max_hist:]
+            while len(self.history) > 2 and sum(len(m["content"]) for m in self.history) > max_hist_chars:
+                self.history = self.history[2:]
 
     def reset_memory(self):
         with self.lock:
@@ -540,7 +581,7 @@ class Brain:
         lines = text.split('\n')
 
         header_re = re.compile(
-            r'^\s*\**\s*\[?\s*(intent|vibe|recommendations)\s*\]?\s*:?\s*\**\s*$',
+            r'^\s*\**\s*\[?\s*(intent|vibe|recommendations)\s*\]?\s*:?\s*\**\s*(.*)$',
             re.IGNORECASE,
         )
         current_section = None
@@ -551,12 +592,23 @@ class Brain:
             m = header_re.match(line.strip())
             if m:
                 current_section = m.group(1).lower()
+                inline = (m.group(2) or "").strip()
+                if inline:
+                    if current_section == "intent":
+                        intent_lines.append(inline)
+                    elif current_section == "vibe":
+                        vibe_lines.append(inline)
+                    elif current_section == "recommendations":
+                        rec_lines.append(inline)
                 continue
             if current_section == "intent":
                 intent_lines.append(line.strip())
             elif current_section == "vibe":
                 vibe_lines.append(line.strip())
             elif current_section == "recommendations":
+                stripped = line.strip()
+                if rec_lines and re.match(r'^(note|revised|final|explanation)\b', stripped, re.IGNORECASE):
+                    break
                 rec_lines.append(line)
             # Lines before any header are ignored (preamble).
 
@@ -748,7 +800,8 @@ class Brain:
             output = self._chat_completion(
                 messages=messages,
                 max_tokens=getattr(config, 'RECOMMENDER_LLM_TOKENS', 400),
-                temperature=getattr(config, 'RECOMMENDER_LLM_TEMPERATURE', 0.8)
+                temperature=getattr(config, 'RECOMMENDER_LLM_TEMPERATURE', 0.8),
+                disable_thinking=True,
             )
 
             llm_text = strip_thinking(output['choices'][0]['message']['content']).strip()
@@ -824,7 +877,8 @@ class Brain:
                     {"role": "system", "content": system_content},
                     {"role": "user", "content": user_content}],
                 max_tokens=getattr(config, 'RECOMMENDER_LLM_TOKENS', 400),
-                temperature=getattr(config, 'RECOMMENDER_LLM_TEMPERATURE', 0.8))
+                temperature=getattr(config, 'RECOMMENDER_LLM_TEMPERATURE', 0.8),
+                disable_thinking=True)
             llm_text = strip_thinking(output['choices'][0]['message']['content']).strip()
             intent, vibe, recommendations = self.parse_recommendation_output(llm_text)
             tracks = self.recommender.get_recommendations(

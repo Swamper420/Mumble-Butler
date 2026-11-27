@@ -25,6 +25,10 @@ class TestWebSearcher(unittest.TestCase):
         # Non-search queries (greetings & small talk)
         self.assertFalse(searcher.should_search("hello obama"))
         self.assertFalse(searcher.should_search("how are you"))
+        self.assertFalse(searcher.should_search("User Joe says: how are you"))
+        self.assertFalse(searcher.should_search("Käyttäjä Joe sanoo: lisää kahvia"))
+        self.assertTrue(searcher.should_search("User Joe says: what is the weather today"))
+        self.assertTrue(searcher.should_search("Käyttäjä Joe sanoo: mikä on sää tänään"))
 
     @patch('requests.post')
     def test_search_parsing(self, mock_post):

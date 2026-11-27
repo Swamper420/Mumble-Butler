@@ -594,15 +594,17 @@ class MadnessBot:
         if cleaned:
             self.loop.call_soon_threadsafe(self.queue.put_nowait, (speech_generation, cleaned, user))
 
-    def say_stream(self, prompt, user=None):
+    def say_stream(self, prompt, user=None, search_context=None):
         speech_generation = self.speech_generation
         def _schedule():
-            task = self.loop.create_task(self._tts_stream_worker(speech_generation, prompt, user))
+            task = self.loop.create_task(
+                self._tts_stream_worker(speech_generation, prompt, user, search_context=search_context)
+            )
             self.background_tasks.add(task)
             task.add_done_callback(self.background_tasks.discard)
         self.loop.call_soon_threadsafe(_schedule)
 
-    async def _tts_stream_worker(self, speech_generation, prompt, user):
+    async def _tts_stream_worker(self, speech_generation, prompt, user, search_context=None):
         token_queue = asyncio.Queue()
         
         # Start LLM stream in executor
@@ -611,7 +613,8 @@ class MadnessBot:
             self.brain.generate_response_stream_async,
             prompt,
             token_queue,
-            self.loop
+            self.loop,
+            search_context
         )
 
         full_response = []
@@ -626,12 +629,15 @@ class MadnessBot:
         if speech_generation == self.speech_generation:
             full_text = "".join(full_response).strip()
             if full_text:
+                self.logger.info(f"[AI]: {full_text}")
                 await self._generate_and_play_tts(speech_generation, full_text, user)
 
     async def _generate_and_play_tts(self, speech_generation, sentence, user):
         if self.mumble and self.mumble.sound_output:
-            # Clean up literal formatting codes to prevent TTS from attempting to read them aloud
+            # Clean up literal formatting codes and markdown to prevent TTS from reading them aloud
             cleaned_sentence = sentence.replace("\\n", " ").replace("/n", " ").replace("\\t", " ").replace("/t", " ")
+            cleaned_sentence = re.sub(r'\[([^\]]+)\]\([^\)]+\)', r'\1', cleaned_sentence)
+            cleaned_sentence = re.sub(r'[*_`#]+', '', cleaned_sentence)
             cleaned_sentence = re.sub(r'\s+', ' ', cleaned_sentence).strip()
             
             if not cleaned_sentence:
