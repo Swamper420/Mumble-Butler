@@ -347,7 +347,7 @@ class TextHandler:
                 break
         return tracks, vibe
 
-    def _announce_tracks(self, tracks, vibe, desc=None):
+    def _announce_tracks(self, tracks, vibe=None, desc=None):
         if not tracks:
             return
         if len(tracks) == 1:
@@ -355,8 +355,6 @@ class TextHandler:
         else:
             lines = "<br/>".join(f"{i + 1}. {t}" for i, t in enumerate(tracks))
             msg = f"🎵 <b>Queued {len(tracks)} tracks:</b><br/>{lines}"
-        if vibe:
-            msg += f"<br/><i>Vibe: {vibe}</i>"
         try:
             self.bot.send_chat(msg)
         except Exception:

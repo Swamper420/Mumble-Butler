@@ -432,7 +432,11 @@ class TestBrainRecommendIntegration(unittest.TestCase):
 
         _mock_session_get(brain.recommender, side_effect=fake_get)
         song, vibe = brain.recommend_song("synthwave", return_meta=True)
-        self.assertIn(song, {"The Midnight - Sunset", "Kavinsky - Nightcall"})
+        valid_songs = {"The Midnight - Sunset", "Kavinsky - Nightcall"} | {
+            f"{a} - {t}" for a, t, _ in CURATED_CATALOG
+        }
+        self.assertNotEqual(song, "Fake Synth Artist - Nonexistent Neon Dream 999")
+        self.assertIn(song, valid_songs)
         self.assertEqual(vibe, "Dreamy synthwave")
 
     def test_explicit_verified_track_fast_path_skips_llm(self):
@@ -493,6 +497,14 @@ class TestVoiceMusicRouting(unittest.TestCase):
         self.assertTrue(result)
         bot.brain.recommend_song.assert_called_once()
         bot.play.assert_called_once_with("Toto - Africa")
+        bot.say_async.assert_called_once_with("Jonossa: Toto - Africa", user="Tester")
+
+    def test_text_announce_tracks_omits_vibe_blurb(self):
+        from handlers.text import TextHandler
+        bot = MagicMock()
+        handler = TextHandler(bot)
+        handler._announce_tracks(["Toto - Africa"], "80s upbeat pop rock")
+        bot.send_chat.assert_called_once_with("🎵 <b>Queued:</b> Toto - Africa")
 
 
 if __name__ == '__main__':

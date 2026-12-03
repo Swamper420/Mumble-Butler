@@ -357,7 +357,7 @@ class VoiceHandler:
             song = song[0] if song else None
         if not song:
             return
-        announcement = f"Jonossa: {song}. {vibe}" if vibe else f"Jonossa: {song}"
+        announcement = f"Jonossa: {song}"
         try:
             self.bot.say_async(announcement, user=user)
         except Exception:
