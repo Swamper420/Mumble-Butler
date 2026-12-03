@@ -28,6 +28,8 @@ import config
 from modules.music_catalog import (
     CURATED_CATALOG,
     EXPLORATION_SEEDS,
+    FAVORITE_ARTISTS,
+    FAVORITE_SEED_TAGS,
     QUERY_EXPANSIONS,
 )
 
@@ -133,6 +135,7 @@ class Track:
     genre: str = ""
     popularity: int = 0
     duration_sec: int = 0
+    weight: float = 1.0
 
     @property
     def canonical(self) -> str:
@@ -767,14 +770,18 @@ class MusicRecommender:
         return terms
 
     def _pick_exploration_seed(self):
-        """Pick a random exploration seed avoiding recently used ones."""
+        """Pick a weighted random exploration seed avoiding recently used ones."""
         total = len(EXPLORATION_SEEDS)
         with self.lock:
             recent = set(self._recent_seed_indices[-8:])
             available = [i for i in range(total) if i not in recent]
             if not available:
                 available = list(range(total))
-            idx = random.choice(available)
+            weights = [
+                3.5 if EXPLORATION_SEEDS[i][2] in FAVORITE_SEED_TAGS else 1.0
+                for i in available
+            ]
+            idx = random.choices(available, weights=weights, k=1)[0]
             self._recent_seed_indices.append(idx)
             if len(self._recent_seed_indices) > 16:
                 self._recent_seed_indices = self._recent_seed_indices[-16:]
@@ -808,8 +815,13 @@ class MusicRecommender:
 
         if not tokens:
             return [
-                Track(artist=a, title=t, source="curated")
-                for a, t, _ in CURATED_CATALOG
+                Track(
+                    artist=a,
+                    title=t,
+                    source="curated",
+                    weight=3.0 if "favorite" in tags else 1.0,
+                )
+                for a, t, tags in CURATED_CATALOG
             ]
 
         scored = []
@@ -820,12 +832,25 @@ class MusicRecommender:
                 tag_words.update(tag.split())
             overlap = len(tokens & norm_tags) * 2 + len(tokens & tag_words)
             if overlap > 0:
-                scored.append((overlap, Track(artist=artist, title=title, source="curated")))
+                scored.append((
+                    overlap,
+                    Track(
+                        artist=artist,
+                        title=title,
+                        source="curated",
+                        weight=3.0 if "favorite" in tags else 1.0,
+                    ),
+                ))
 
         if not scored:
             return [
-                Track(artist=a, title=t, source="curated")
-                for a, t, _ in CURATED_CATALOG
+                Track(
+                    artist=a,
+                    title=t,
+                    source="curated",
+                    weight=3.0 if "favorite" in tags else 1.0,
+                )
+                for a, t, tags in CURATED_CATALOG
             ]
 
         scored.sort(key=lambda pair: pair[0], reverse=True)
@@ -946,6 +971,9 @@ class MusicRecommender:
                 base = 1.6
             elif t.source in ("deezer", "itunes"):
                 base = 1.25
+            base *= max(0.25, float(t.weight or 1.0))
+            if t.weight == 1.0 and t.artist.lower() in FAVORITE_ARTISTS:
+                base *= 2.0
             # Exponential key for smooth weighted random permutation
             key = random.random() ** (1.0 / base)
             weighted.append((key, t))

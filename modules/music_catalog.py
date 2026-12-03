@@ -201,29 +201,57 @@ CURATED_CATALOG = [
     ("The Offspring", "Self Esteem", frozenset({"punk", "rock", "90s", "energetic"})),
 
     # --- Hyperpop, Glitchpop, Digicore & Experimental Electronic Pop ---
-    ("Ninajirachi", "iPod Touch", frozenset({"hyperpop", "glitchpop", "electronic", "club", "dance", "energetic", "modern"})),
-    ("Ninajirachi", "All I Am", frozenset({"hyperpop", "glitchpop", "electronic", "club", "upbeat", "modern"})),
-    ("Ninajirachi", "Delete", frozenset({"hyperpop", "glitchpop", "electronic", "club", "energetic", "party"})),
-    ("underscores", "Locals (Girls like us)", frozenset({"hyperpop", "glitchpop", "indie", "rock", "electronic", "modern"})),
-    ("underscores", "Spoiled Little Brat", frozenset({"hyperpop", "glitchpop", "digicore", "electronic", "energetic", "punk"})),
-    ("underscores", "Cops and robbers", frozenset({"hyperpop", "indie", "rock", "electronic", "modern"})),
-    ("Jane Remover", "Lips", frozenset({"hyperpop", "digicore", "indie", "shoegaze", "electronic", "modern"})),
-    ("Frost Children", "FLATLINE", frozenset({"hyperpop", "glitchpop", "electronic", "party", "energetic", "club"})),
-    ("100 gecs", "money machine", frozenset({"hyperpop", "glitchpop", "electronic", "party", "energetic"})),
-    ("SOPHIE", "Immaterial", frozenset({"hyperpop", "electronic", "pop", "dance", "pc music", "upbeat"})),
-    ("Charli xcx", "Vroom Vroom", frozenset({"hyperpop", "pop", "electronic", "club", "party", "pc music"})),
-    ("Porter Robinson", "Cheerleader", frozenset({"hyperpop", "electronic", "pop", "indie", "upbeat", "energetic"})),
-    ("Madeon", "All My Friends", frozenset({"electronic", "pop", "house", "upbeat", "modern"})),
-    ("Flume", "Never Be Like You", frozenset({"electronic", "future bass", "pop", "chill", "modern"})),
-    ("Magdalena Bay", "Image", frozenset({"pop", "synthpop", "indie", "electronic", "modern", "groovy"})),
-    ("Kero Kero Bonito", "Flamingo", frozenset({"pop", "hyperpop", "indie", "happy", "upbeat"})),
-    ("Bladee", "Be Nice 2 Me", frozenset({"hyperpop", "digicore", "cloud rap", "electronic", "nordic"})),
-    ("Ecco2k", "Peroxide", frozenset({"hyperpop", "electronic", "cloud rap", "chill", "nordic"})),
-    ("brakence", "caffeine", frozenset({"hyperpop", "digicore", "glitchpop", "electronic", "energetic"})),
-    ("glaive", "astrid", frozenset({"hyperpop", "digicore", "pop", "electronic", "energetic"})),
-    ("Oklou", "god's chariots", frozenset({"hyperpop", "electronic", "ambient", "chill", "pop"})),
-    ("horsegiirL", "My Barn My Rules", frozenset({"hyperpop", "club", "electronic", "party", "energetic"})),
+    ("Ninajirachi", "iPod Touch", frozenset({"favorite", "hyperpop", "glitchpop", "electronic", "club", "dance", "energetic", "modern"})),
+    ("Ninajirachi", "All I Am", frozenset({"favorite", "hyperpop", "glitchpop", "electronic", "club", "upbeat", "modern"})),
+    ("Ninajirachi", "Delete", frozenset({"favorite", "hyperpop", "glitchpop", "electronic", "club", "energetic", "party"})),
+    ("underscores", "Locals (Girls like us)", frozenset({"favorite", "hyperpop", "glitchpop", "indie", "rock", "electronic", "modern"})),
+    ("underscores", "Spoiled Little Brat", frozenset({"favorite", "hyperpop", "glitchpop", "digicore", "electronic", "energetic", "punk"})),
+    ("underscores", "Cops and robbers", frozenset({"favorite", "hyperpop", "indie", "rock", "electronic", "modern"})),
+    ("Jane Remover", "Lips", frozenset({"favorite", "hyperpop", "digicore", "indie", "shoegaze", "electronic", "modern"})),
+    ("Frost Children", "FLATLINE", frozenset({"favorite", "hyperpop", "glitchpop", "electronic", "party", "energetic", "club"})),
+    ("100 gecs", "money machine", frozenset({"favorite", "hyperpop", "glitchpop", "electronic", "party", "energetic"})),
+    ("SOPHIE", "Immaterial", frozenset({"favorite", "hyperpop", "electronic", "pop", "dance", "pc music", "upbeat"})),
+    ("Charli xcx", "Vroom Vroom", frozenset({"favorite", "hyperpop", "pop", "electronic", "club", "party", "pc music"})),
+    ("Porter Robinson", "Cheerleader", frozenset({"favorite", "hyperpop", "electronic", "pop", "indie", "upbeat", "energetic"})),
+    ("Madeon", "All My Friends", frozenset({"favorite", "electronic", "pop", "house", "upbeat", "modern"})),
+    ("Flume", "Never Be Like You", frozenset({"favorite", "electronic", "future bass", "pop", "chill", "modern"})),
+    ("Magdalena Bay", "Image", frozenset({"favorite", "pop", "synthpop", "indie", "electronic", "modern", "groovy"})),
+    ("Kero Kero Bonito", "Flamingo", frozenset({"favorite", "pop", "hyperpop", "indie", "happy", "upbeat"})),
+    ("Bladee", "Be Nice 2 Me", frozenset({"favorite", "hyperpop", "digicore", "cloud rap", "electronic", "nordic"})),
+    ("Ecco2k", "Peroxide", frozenset({"favorite", "hyperpop", "electronic", "cloud rap", "chill", "nordic"})),
+    ("brakence", "caffeine", frozenset({"favorite", "hyperpop", "digicore", "glitchpop", "electronic", "energetic"})),
+    ("glaive", "astrid", frozenset({"favorite", "hyperpop", "digicore", "pop", "electronic", "energetic"})),
+    ("Oklou", "god's chariots", frozenset({"favorite", "hyperpop", "electronic", "ambient", "chill", "pop"})),
+    ("horsegiirL", "My Barn My Rules", frozenset({"favorite", "hyperpop", "club", "electronic", "party", "energetic"})),
+
+    # --- Hayley Williams, Paramore & Alt-Pop / Indie-Rock ---
+    ("Hayley Williams", "Simmer", frozenset({"favorite", "alt pop", "indie", "pop", "alternative", "dark", "modern"})),
+    ("Hayley Williams", "Dead Horse", frozenset({"favorite", "alt pop", "indie", "pop", "upbeat", "modern"})),
+    ("Hayley Williams", "Cinnamon", frozenset({"favorite", "alt pop", "indie", "pop", "groovy", "modern"})),
+    ("Paramore", "Hard Times", frozenset({"favorite", "alt pop", "pop", "rock", "indie", "upbeat", "80s"})),
+    ("Paramore", "Misery Business", frozenset({"favorite", "pop punk", "rock", "punk", "energetic", "2000s"})),
+    ("Paramore", "Still into You", frozenset({"favorite", "pop punk", "pop", "rock", "upbeat", "happy"})),
+    ("Paramore", "Running Out of Time", frozenset({"favorite", "alt pop", "indie", "rock", "funk", "modern"})),
+    ("Caroline Polachek", "So Hot You're Hurting My Feelings", frozenset({"favorite", "alt pop", "pop", "synthpop", "indie", "modern"})),
+    ("Rina Sawayama", "XS", frozenset({"favorite", "alt pop", "pop", "rock", "energetic", "modern"})),
+    ("CHVRCHES", "The Mother We Share", frozenset({"favorite", "alt pop", "synthpop", "indie", "electronic", "upbeat"})),
+    ("Phoebe Bridgers", "Motion Sickness", frozenset({"favorite", "indie", "alt pop", "rock", "melancholy"})),
+    ("Japanese Breakfast", "Be Sweet", frozenset({"favorite", "indie", "alt pop", "synthpop", "upbeat", "groovy"})),
+    ("Alvvays", "Archie, Marry Me", frozenset({"favorite", "indie", "alt pop", "rock", "chill"})),
+    ("Wet Leg", "Chaise Longue", frozenset({"favorite", "indie", "rock", "post punk", "upbeat", "modern"})),
+    ("Wolf Alice", "Don't Delete the Kisses", frozenset({"favorite", "indie", "rock", "shoegaze", "alt pop"})),
+    ("beabadoobee", "Talk", frozenset({"favorite", "indie", "rock", "alternative", "energetic", "modern"})),
+    ("Soccer Mommy", "circle the drain", frozenset({"favorite", "indie", "rock", "alt pop", "90s"})),
+    ("St. Vincent", "Los Ageless", frozenset({"favorite", "alt pop", "indie", "electronic", "rock"})),
+    ("Metric", "Help I'm Alive", frozenset({"favorite", "indie", "rock", "synthpop", "energetic"})),
+    ("Yeah Yeah Yeahs", "Maps", frozenset({"favorite", "indie", "rock", "2000s", "melancholy"})),
+    ("Olivia Rodrigo", "good 4 u", frozenset({"favorite", "pop punk", "alt pop", "pop", "rock", "energetic"})),
 ]
+
+#: Artists boosted in live catalog selection as well as curated fallback.
+FAVORITE_ARTISTS = frozenset({
+    artist.lower() for artist, _, tags in CURATED_CATALOG if "favorite" in tags
+})
 
 
 #: Finnish and casual mood/genre synonyms mapped to catalog tags & search queries.
@@ -272,6 +300,8 @@ QUERY_EXPANSIONS = {
     "glitchpop": ["glitchpop", "hyperpop", "electronic"],
     "digicore": ["digicore", "hyperpop", "glitchpop"],
     "pc music": ["pc music", "hyperpop", "electronic"],
+    "alt pop": ["alt pop", "indie", "synthpop"],
+    "pop punk": ["pop punk", "punk", "rock"],
 }
 
 
@@ -313,7 +343,13 @@ EXPLORATION_SEEDS = [
     ("hyperpop glitchpop electronic", "Hyperpop and glitchpop", "hyperpop"),
     ("ninajirachi underscores hyperpop club", "Modern hyperpop and club electronics", "glitchpop"),
     ("digicore pc music pop", "Experimental digicore and PC Music", "digicore"),
+    ("hayley williams paramore alt pop", "Alt-pop and indie rock", "alt pop"),
+    ("indie pop synthpop female vocalists", "Modern indie-pop and synthpop", "alt pop"),
+    ("pop punk alternative rock 2000s", "Pop-punk and alt-rock", "pop punk"),
 ]
+
+#: Exploration seed tags that are weighted higher for random/surprise picks.
+FAVORITE_SEED_TAGS = frozenset({"hyperpop", "glitchpop", "digicore", "alt pop", "pop punk"})
 
 
 #: Variety angles injected into LLM DJ prompts so it doesn't repeat clichés.
