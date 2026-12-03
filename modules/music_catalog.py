@@ -199,6 +199,30 @@ CURATED_CATALOG = [
     ("Ramones", "Blitzkrieg Bop", frozenset({"punk", "rock", "70s", "energetic", "party"})),
     ("Green Day", "Basket Case", frozenset({"punk", "rock", "90s", "energetic"})),
     ("The Offspring", "Self Esteem", frozenset({"punk", "rock", "90s", "energetic"})),
+
+    # --- Hyperpop, Glitchpop, Digicore & Experimental Electronic Pop ---
+    ("Ninajirachi", "iPod Touch", frozenset({"hyperpop", "glitchpop", "electronic", "club", "dance", "energetic", "modern"})),
+    ("Ninajirachi", "All I Am", frozenset({"hyperpop", "glitchpop", "electronic", "club", "upbeat", "modern"})),
+    ("Ninajirachi", "Delete", frozenset({"hyperpop", "glitchpop", "electronic", "club", "energetic", "party"})),
+    ("underscores", "Locals (Girls like us)", frozenset({"hyperpop", "glitchpop", "indie", "rock", "electronic", "modern"})),
+    ("underscores", "Spoiled Little Brat", frozenset({"hyperpop", "glitchpop", "digicore", "electronic", "energetic", "punk"})),
+    ("underscores", "Cops and robbers", frozenset({"hyperpop", "indie", "rock", "electronic", "modern"})),
+    ("Jane Remover", "Lips", frozenset({"hyperpop", "digicore", "indie", "shoegaze", "electronic", "modern"})),
+    ("Frost Children", "FLATLINE", frozenset({"hyperpop", "glitchpop", "electronic", "party", "energetic", "club"})),
+    ("100 gecs", "money machine", frozenset({"hyperpop", "glitchpop", "electronic", "party", "energetic"})),
+    ("SOPHIE", "Immaterial", frozenset({"hyperpop", "electronic", "pop", "dance", "pc music", "upbeat"})),
+    ("Charli xcx", "Vroom Vroom", frozenset({"hyperpop", "pop", "electronic", "club", "party", "pc music"})),
+    ("Porter Robinson", "Cheerleader", frozenset({"hyperpop", "electronic", "pop", "indie", "upbeat", "energetic"})),
+    ("Madeon", "All My Friends", frozenset({"electronic", "pop", "house", "upbeat", "modern"})),
+    ("Flume", "Never Be Like You", frozenset({"electronic", "future bass", "pop", "chill", "modern"})),
+    ("Magdalena Bay", "Image", frozenset({"pop", "synthpop", "indie", "electronic", "modern", "groovy"})),
+    ("Kero Kero Bonito", "Flamingo", frozenset({"pop", "hyperpop", "indie", "happy", "upbeat"})),
+    ("Bladee", "Be Nice 2 Me", frozenset({"hyperpop", "digicore", "cloud rap", "electronic", "nordic"})),
+    ("Ecco2k", "Peroxide", frozenset({"hyperpop", "electronic", "cloud rap", "chill", "nordic"})),
+    ("brakence", "caffeine", frozenset({"hyperpop", "digicore", "glitchpop", "electronic", "energetic"})),
+    ("glaive", "astrid", frozenset({"hyperpop", "digicore", "pop", "electronic", "energetic"})),
+    ("Oklou", "god's chariots", frozenset({"hyperpop", "electronic", "ambient", "chill", "pop"})),
+    ("horsegiirL", "My Barn My Rules", frozenset({"hyperpop", "club", "electronic", "party", "energetic"})),
 ]
 
 
@@ -244,6 +268,10 @@ QUERY_EXPANSIONS = {
     "dnb": ["drum and bass", "dnb", "electronic"],
     "rap": ["hip hop", "rap"],
     "edm": ["electronic", "house", "edm"],
+    "hyperpop": ["hyperpop", "glitchpop", "digicore", "electronic"],
+    "glitchpop": ["glitchpop", "hyperpop", "electronic"],
+    "digicore": ["digicore", "hyperpop", "glitchpop"],
+    "pc music": ["pc music", "hyperpop", "electronic"],
 }
 
 
@@ -282,6 +310,9 @@ EXPLORATION_SEEDS = [
     ("piano neoclassical chill", "Peaceful neoclassical piano", "classical"),
     ("grunge 90s seattle", "Raw 90s grunge", "90s"),
     ("bossa nova jazz", "Breezy bossa nova and jazz", "jazz"),
+    ("hyperpop glitchpop electronic", "Hyperpop and glitchpop", "hyperpop"),
+    ("ninajirachi underscores hyperpop club", "Modern hyperpop and club electronics", "glitchpop"),
+    ("digicore pc music pop", "Experimental digicore and PC Music", "digicore"),
 ]
 
 

@@ -23,7 +23,7 @@ GENRE_WORDS = frozenset({
     "jazz", "rock", "pop", "techno", "lofi", "metal", "rap", "classical",
     "edm", "house", "ambient", "blues", "funk", "soul", "punk", "disco",
     "synthwave", "country", "reggae", "iskelmä", "iskelma", "suomipop",
-    "suomirap", "hevi", "klassinen",
+    "suomirap", "hevi", "klassinen", "hyperpop", "glitchpop", "digicore",
 })
 
 MORE_LIKE_TRIGGERS = [
