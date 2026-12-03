@@ -394,7 +394,7 @@ class TextHandler:
         return []
 
     def _dislike_last(self):
-        """Remove the last played track from rotation. Returns True if one was."""
+        """Blocklist the last played track so it won't be recommended again."""
         try:
             recommender = self._recommender()
             if recommender is None:
@@ -402,9 +402,13 @@ class TextHandler:
             last = getattr(recommender, "last_played", None)
             if not isinstance(last, str) or not last.strip():
                 return False
-            remove = getattr(recommender, "remove_from_history", None)
-            if callable(remove):
-                remove(last)
+            dislike = getattr(recommender, "dislike_track", None)
+            if callable(dislike):
+                dislike(last)
+            else:
+                remove = getattr(recommender, "remove_from_history", None)
+                if callable(remove):
+                    remove(last)
             return True
         except Exception:
             return False

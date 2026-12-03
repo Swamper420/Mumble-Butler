@@ -1,4 +1,4 @@
-"""Tests for the rewritten music recommendation pipeline."""
+"""Comprehensive tests for the ground-up catalog-first music recommender."""
 import os
 import sys
 import tempfile
@@ -8,32 +8,67 @@ from unittest.mock import MagicMock, patch
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 import config
-from modules.recommender import MusicRecommender
+from modules.music_catalog import CURATED_CATALOG, EXPLORATION_SEEDS
+from modules.recommender import MusicRecommender, Track
 
 
 def _isolated_recommender(**kwargs):
     fd, path = tempfile.mkstemp(suffix=".json")
     os.close(fd)
-    os.unlink(path)  # history file must not exist yet -> clean []
+    os.unlink(path)
     kwargs.setdefault("history_file", path)
-    kwargs.setdefault("max_history", 10)
+    kwargs.setdefault("max_history", 50)
     rec = MusicRecommender(**kwargs)
     rec.history = []
     return rec
 
 
 def _itunes_payload(*tracks):
-    return {"results": [
-        {"artistName": a, "trackName": t} for a, t in tracks
-    ]}
+    results = []
+    for item in tracks:
+        if len(item) == 2:
+            artist, title = item
+            extra = {}
+        else:
+            artist, title, extra = item
+        entry = {
+            "kind": "song",
+            "artistName": artist,
+            "trackName": title,
+            "trackTimeMillis": 210000,
+        }
+        entry.update(extra)
+        results.append(entry)
+    return {"results": results}
 
 
-def _mock_session_get(recommender, payload=None, exc=None):
-    mock_response = MagicMock()
-    mock_response.json.return_value = payload if payload is not None else {"results": []}
-    if exc is not None:
+def _deezer_payload(*tracks):
+    data = []
+    for item in tracks:
+        if len(item) == 2:
+            artist, title = item
+            extra = {}
+        else:
+            artist, title, extra = item
+        entry = {
+            "title": title,
+            "duration": 215,
+            "rank": 750000,
+            "artist": {"id": 100, "name": artist},
+        }
+        entry.update(extra)
+        data.append(entry)
+    return {"data": data}
+
+
+def _mock_session_get(recommender, payload=None, exc=None, side_effect=None):
+    if side_effect is not None:
+        recommender.session.get = MagicMock(side_effect=side_effect)
+    elif exc is not None:
         recommender.session.get = MagicMock(side_effect=exc)
     else:
+        mock_response = MagicMock()
+        mock_response.json.return_value = payload if payload is not None else {"results": [], "data": []}
         recommender.session.get = MagicMock(return_value=mock_response)
     return recommender.session.get
 
@@ -51,32 +86,93 @@ def _make_brain(llm_mock=None, offline=False):
     return brain
 
 
-class TestNormalizeTrack(unittest.TestCase):
-    def test_normalize_track_strips_noise(self):
-        recommender = _isolated_recommender()
-        self.assertEqual(recommender._normalize_track("Queen - Bohemian Rhapsody [Official Video]"), "queen bohemian rhapsody")
-        self.assertEqual(recommender._normalize_track("Daft Punk - One More Time (Remastered 2021)"), "daft punk one more time")
-        self.assertEqual(recommender._normalize_track("Kavinsky - Nightcall (feat. Lovefoxxx)"), "kavinsky nightcall")
+class TestCatalogIntegrity(unittest.TestCase):
+    def test_curated_catalog_has_broad_real_diversity(self):
+        self.assertGreaterEqual(len(CURATED_CATALOG), 100)
+        seen = set()
+        artists = set()
+        for artist, title, tags in CURATED_CATALOG:
+            self.assertTrue(artist.strip())
+            self.assertTrue(title.strip())
+            self.assertTrue(len(tags) >= 1)
+            key = f"{artist.lower()} - {title.lower()}"
+            self.assertNotIn(key, seen, f"Duplicate curated track: {key}")
+            seen.add(key)
+            artists.add(artist.lower())
+        # Broad artist diversity
+        self.assertGreaterEqual(len(artists), 90)
+        self.assertGreaterEqual(len(EXPLORATION_SEEDS), 25)
 
-    def test_normalize_handles_dashes_and_quotes(self):
+
+class TestNormalizeTrack(unittest.TestCase):
+    def test_normalize_track_strips_noise_and_accents(self):
+        recommender = _isolated_recommender()
+        self.assertEqual(
+            recommender._normalize_track("Queen - Bohemian Rhapsody [Official Video]"),
+            "queen bohemian rhapsody",
+        )
+        self.assertEqual(
+            recommender._normalize_track("Daft Punk - One More Time (Remastered 2021)"),
+            "daft punk one more time",
+        )
+        self.assertEqual(
+            recommender._normalize_track("Kavinsky - Nightcall (feat. Lovefoxxx)"),
+            "kavinsky nightcall",
+        )
+        self.assertEqual(
+            recommender._normalize_track("Röyksopp - Eple"),
+            "royksopp eple",
+        )
+
+    def test_normalize_handles_dashes_and_empty(self):
         recommender = _isolated_recommender()
         self.assertEqual(
             recommender._normalize_track("Queen – Bohemian Rhapsody"),
-            recommender._normalize_track("Queen - Bohemian Rhapsody"))
+            recommender._normalize_track("Queen - Bohemian Rhapsody"),
+        )
         self.assertEqual(recommender._normalize_track(""), "")
 
 
-class TestVerifyTrackOnItunes(unittest.TestCase):
-    def test_verify_returns_canonical_form(self):
+class TestStrictVerification(unittest.TestCase):
+    def test_verify_itunes_returns_canonical_form(self):
         recommender = _isolated_recommender()
         _mock_session_get(recommender, _itunes_payload(("Queen", "Bohemian Rhapsody")))
         res = recommender.verify_track_on_itunes("Queen - Bohemian Rhapsody")
         self.assertEqual(res, "Queen - Bohemian Rhapsody")
 
-    def test_verify_empty_results_returns_none(self):
+    def test_verify_rejects_hallucinated_title_by_real_artist(self):
+        """A fake song by a real artist must NOT match another song by that artist."""
         recommender = _isolated_recommender()
-        _mock_session_get(recommender, {"results": []})
-        self.assertIsNone(recommender.verify_track_on_itunes("Unknown Song"))
+        _mock_session_get(
+            recommender,
+            _itunes_payload(
+                ("Daft Punk", "Around the World"),
+                ("Daft Punk", "One More Time"),
+            ),
+        )
+        res = recommender.verify_track_on_itunes("Daft Punk - Quantum Midnight Laser")
+        self.assertIsNone(res)
+
+    def test_verify_rejects_junk_karaoke_and_tributes(self):
+        recommender = _isolated_recommender()
+        _mock_session_get(
+            recommender,
+            _itunes_payload(
+                ("Karaoke All Stars", "Bohemian Rhapsody (Karaoke Version)"),
+                ("Tribute Band", "Bohemian Rhapsody (In the Style of Queen)"),
+                ("Queen", "Bohemian Rhapsody"),
+            ),
+        )
+        res = recommender.verify_track_on_itunes("Queen - Bohemian Rhapsody")
+        self.assertEqual(res, "Queen - Bohemian Rhapsody")
+
+    def test_verify_rejects_short_ringtone_clips(self):
+        recommender = _isolated_recommender()
+        _mock_session_get(
+            recommender,
+            _itunes_payload(("Queen", "Bohemian Rhapsody", {"trackTimeMillis": 15000})),
+        )
+        self.assertIsNone(recommender.verify_track_on_itunes("Queen - Bohemian Rhapsody"))
 
     def test_verify_generic_query_short_circuits_without_http(self):
         recommender = _isolated_recommender()
@@ -87,107 +183,191 @@ class TestVerifyTrackOnItunes(unittest.TestCase):
 
     def test_verify_picks_best_match_not_first(self):
         recommender = _isolated_recommender()
-        _mock_session_get(recommender, _itunes_payload(
-            ("Some Random Band", "Nightcall Cover"),
-            ("Kavinsky", "Nightcall"),
-        ))
+        _mock_session_get(
+            recommender,
+            _itunes_payload(
+                ("Some Random Band", "Nightcall Cover"),
+                ("Kavinsky", "Nightcall"),
+            ),
+        )
         res = recommender.verify_track_on_itunes("Kavinsky - Nightcall")
         self.assertEqual(res, "Kavinsky - Nightcall")
 
     def test_verify_caches_repeat_queries(self):
         recommender = _isolated_recommender()
-        mock_get = _mock_session_get(recommender, _itunes_payload(("Queen", "Bohemian Rhapsody")))
+        mock_get = _mock_session_get(
+            recommender, _itunes_payload(("Queen", "Bohemian Rhapsody"))
+        )
         first = recommender.verify_track_on_itunes("Queen - Bohemian Rhapsody")
         second = recommender.verify_track_on_itunes("Queen - Bohemian Rhapsody")
         self.assertEqual(first, second)
         mock_get.assert_called_once()
 
-    def test_verify_network_error_returns_none(self):
+    def test_verify_falls_back_to_deezer_when_itunes_misses(self):
         recommender = _isolated_recommender()
-        _mock_session_get(recommender, exc=ConnectionError("down"))
-        self.assertIsNone(recommender.verify_track_on_itunes("Queen - Bohemian Rhapsody"))
+
+        def fake_get(url, params=None, timeout=None):
+            resp = MagicMock()
+            if "itunes.apple.com" in url:
+                resp.json.return_value = {"results": []}
+            else:
+                resp.json.return_value = _deezer_payload(("Kavinsky", "Nightcall"))
+            return resp
+
+        _mock_session_get(recommender, side_effect=fake_get)
+        self.assertEqual(recommender.verify_track("Kavinsky - Nightcall"), "Kavinsky - Nightcall")
+
+    def test_resolve_track_never_echoes_unverified_fake_track(self):
+        recommender = _isolated_recommender()
+        _mock_session_get(recommender, {"results": [], "data": []})
+        self.assertIsNone(recommender.resolve_track("Nonexistent Band - Fake Song 999"))
+        self.assertIsNone(recommender.resolve_track("musiikkia"))
+        self.assertIsNone(recommender.resolve_track(""))
 
 
-class TestHistory(unittest.TestCase):
+class TestDiscovery(unittest.TestCase):
+    def test_discover_similar_tracks_uses_deezer_related_artists(self):
+        recommender = _isolated_recommender()
+
+        def fake_get(url, params=None, timeout=None):
+            resp = MagicMock()
+            if "/search/artist" in url:
+                resp.json.return_value = {"data": [{"id": 27, "name": "Daft Punk"}]}
+            elif "/artist/27/related" in url:
+                resp.json.return_value = {
+                    "data": [
+                        {"id": 101, "name": "Justice"},
+                        {"id": 102, "name": "Kavinsky"},
+                    ]
+                }
+            elif "/artist/101/top" in url:
+                resp.json.return_value = _deezer_payload(("Justice", "D.A.N.C.E."))
+            elif "/artist/102/top" in url:
+                resp.json.return_value = _deezer_payload(("Kavinsky", "Nightcall"))
+            else:
+                resp.json.return_value = {"data": [], "results": []}
+            return resp
+
+        _mock_session_get(recommender, side_effect=fake_get)
+        tracks = recommender.discover_similar_tracks("Daft Punk - One More Time")
+        canonicals = {t.canonical for t in tracks}
+        self.assertIn("Justice - D.A.N.C.E.", canonicals)
+        self.assertIn("Kavinsky - Nightcall", canonicals)
+
+    def test_finnish_query_expansion(self):
+        recommender = _isolated_recommender()
+        terms = recommender._expand_query_terms("rentoa koodaus")
+        self.assertIn("chill", terms)
+        self.assertIn("coding", terms)
+
+
+class TestHistoryDislikesAndDiversity(unittest.TestCase):
     def test_history_assignment_keeps_dedup_index_in_sync(self):
         recommender = _isolated_recommender()
         recommender.history = ["Queen - Bohemian Rhapsody"]
         self.assertTrue(recommender.is_in_history("Queen - Bohemian Rhapsody [Official Video]"))
         self.assertFalse(recommender.is_in_history("ABBA - Dancing Queen"))
 
-    def test_add_to_history_dedups_noisy_variants(self):
+    def test_add_and_remove_history(self):
         recommender = _isolated_recommender()
         recommender.add_to_history("Queen - Bohemian Rhapsody")
         recommender.add_to_history("Queen - Bohemian Rhapsody [Official Video]")
         self.assertEqual(len(recommender.history), 1)
-
-    def test_remove_from_history(self):
-        recommender = _isolated_recommender()
-        recommender.add_to_history("Queen - Bohemian Rhapsody")
         self.assertTrue(recommender.remove_from_history("queen - bohemian rhapsody"))
         self.assertFalse(recommender.is_in_history("Queen - Bohemian Rhapsody"))
         self.assertFalse(recommender.remove_from_history("Queen - Bohemian Rhapsody"))
 
-    def test_resolve_track(self):
+    def test_disliked_track_is_excluded_from_selection(self):
         recommender = _isolated_recommender()
-        _mock_session_get(recommender, _itunes_payload(("Eagles", "Hotel California")))
-        self.assertEqual(recommender.resolve_track("Eagles - Hotel California"),
-                         "Eagles - Hotel California")
-        self.assertIsNone(recommender.resolve_track("musiikkia"))
-        self.assertIsNone(recommender.resolve_track(""))
-
-
-class TestGetRecommendation(unittest.TestCase):
-    def test_skips_history_and_returns_fresh(self):
-        recommender = _isolated_recommender()
-        _mock_session_get(recommender, {"results": []})
+        recommender.dislike_track("Queen - Bohemian Rhapsody")
+        pool = [
+            Track("Queen", "Bohemian Rhapsody", "itunes"),
+            Track("ABBA", "Dancing Queen", "itunes"),
+        ]
         with patch.object(config, "RECOMMENDER_SHUFFLE", False):
-            recommender.history = ["Queen - Bohemian Rhapsody"]
-            song = recommender.get_recommendation(
-                ["Queen - Bohemian Rhapsody", "ABBA - Dancing Queen"])
-        self.assertEqual(song, "ABBA - Dancing Queen")
+            selected = recommender.select_tracks(pool, count=1)
+        self.assertEqual(selected, ["ABBA - Dancing Queen"])
 
-    def test_recycles_when_everything_is_stale(self):
+    def test_artist_cooldown_avoids_back_to_back_same_artist(self):
         recommender = _isolated_recommender()
-        _mock_session_get(recommender, {"results": []})
+        recommender.history = ["Queen - Bohemian Rhapsody"]
+        pool = [
+            Track("Queen", "Under Pressure", "itunes"),
+            Track("Fleetwood Mac", "Dreams", "itunes"),
+        ]
         with patch.object(config, "RECOMMENDER_SHUFFLE", False):
-            recommender.history = ["Queen - Bohemian Rhapsody"]
-            song = recommender.get_recommendation(["Queen - Bohemian Rhapsody"])
-        self.assertEqual(song, "Queen - Bohemian Rhapsody")
+            selected = recommender.select_tracks(pool, count=1)
+        self.assertEqual(selected, ["Fleetwood Mac - Dreams"])
 
-    def test_empty_candidates_use_curated_fallback(self):
+    def test_multi_track_batch_enforces_unique_artists(self):
         recommender = _isolated_recommender()
-        _mock_session_get(recommender, {"results": []})
-        song = recommender.get_recommendation([])
+        pool = [
+            Track("Queen", "Bohemian Rhapsody", "itunes"),
+            Track("Queen", "Under Pressure", "itunes"),
+            Track("ABBA", "Dancing Queen", "itunes"),
+            Track("Toto", "Africa", "itunes"),
+        ]
+        with patch.object(config, "RECOMMENDER_SHUFFLE", False):
+            selected = recommender.select_tracks(pool, count=3)
+        artists = [s.split(" - ")[0] for s in selected]
+        self.assertEqual(len(set(artists)), 3)
+
+    def test_hallucinated_candidates_are_dropped_not_echoed(self):
+        recommender = _isolated_recommender()
+        _mock_session_get(recommender, {"results": [], "data": []})
+        # get_recommendations must return [] for unverified hallucinations
+        self.assertEqual(
+            recommender.get_recommendations(["Fake Artist - Hallucinated Song"]),
+            [],
+        )
+        # get_recommendation falls back to a real curated song, never the fake one
+        song = recommender.get_recommendation(["Fake Artist - Hallucinated Song"])
         self.assertIsNotNone(song)
+        self.assertNotEqual(song, "Fake Artist - Hallucinated Song")
         self.assertIn(" - ", song)
 
-    def test_multi_recommendations(self):
+    def test_repeated_recommendations_have_strong_variance_offline(self):
+        """Even completely offline, 25 consecutive calls yield 25 unique real songs."""
         recommender = _isolated_recommender()
-        _mock_session_get(recommender, {"results": []})
-        with patch.object(config, "RECOMMENDER_SHUFFLE", False):
-            tracks = recommender.get_recommendations(
-                ["Queen - Bohemian Rhapsody", "ABBA - Dancing Queen"], count=2)
-        self.assertEqual(tracks, ["Queen - Bohemian Rhapsody", "ABBA - Dancing Queen"])
+        _mock_session_get(recommender, exc=ConnectionError("offline"))
+        curated_set = {f"{a} - {t}" for a, t, _ in CURATED_CATALOG}
+
+        picked = []
+        for _ in range(25):
+            tracks, _ = recommender.recommend(query="random music", count=1)
+            self.assertEqual(len(tracks), 1)
+            self.assertIn(tracks[0], curated_set)
+            picked.append(tracks[0])
+
+        self.assertEqual(len(set(picked)), 25)
+        artists = {p.split(" - ")[0] for p in picked}
+        self.assertGreaterEqual(len(artists), 20)
 
 
-class TestParseRecommendationOutput(unittest.TestCase):
-    def test_parse_recommendation_output(self):
+class TestParseDJResponse(unittest.TestCase):
+    def test_parse_dj_response_with_search_queries(self):
         brain = _make_brain(offline=True)
         llm_output = """
         [INTENT]
         GENRE_MOOD
         [VIBE]
         Upbeat 80s Synthwave
+        [SEARCH_QUERIES]
+        1. 80s synthwave retrowave
+        2. french electro night drive
         [RECOMMENDATIONS]
         1. Kavinsky - Nightcall
         - College - A Real Hero
         * Com Truise - Brokendate
         """
-        intent, vibe, recommendations = brain.parse_recommendation_output(llm_output)
+        intent, vibe, queries, recommendations = brain.parse_dj_response(llm_output)
         self.assertEqual(intent, "GENRE_MOOD")
         self.assertEqual(vibe, "Upbeat 80s Synthwave")
-        self.assertEqual(recommendations, ["Kavinsky - Nightcall", "College - A Real Hero", "Com Truise - Brokendate"])
+        self.assertEqual(queries, ["80s synthwave retrowave", "french electro night drive"])
+        self.assertEqual(
+            recommendations,
+            ["Kavinsky - Nightcall", "College - A Real Hero", "Com Truise - Brokendate"],
+        )
 
     def test_parse_tolerates_markdown_and_by_format(self):
         brain = _make_brain(offline=True)
@@ -195,7 +375,7 @@ class TestParseRecommendationOutput(unittest.TestCase):
         [intent]
         specific
         [vibe]
-        \"Chill coding music\"
+        "Chill coding music"
         [recommendations]
         1. **Tycho – A Walk**
         2. A Walk by Tycho
@@ -208,78 +388,70 @@ class TestParseRecommendationOutput(unittest.TestCase):
     def test_parse_freeform_without_headers(self):
         brain = _make_brain(offline=True)
         llm_output = "Here are my picks:\nKavinsky - Nightcall\nBonobo - Kerala\nHave fun!"
-        intent, vibe, recommendations = brain.parse_recommendation_output(llm_output)
+        _, _, recommendations = brain.parse_recommendation_output(llm_output)
         self.assertEqual(recommendations, ["Kavinsky - Nightcall", "Bonobo - Kerala"])
 
 
-class TestRecommendSong(unittest.TestCase):
-    def test_recommend_song_fallback_mode(self):
+class TestBrainRecommendIntegration(unittest.TestCase):
+    def test_offline_mood_never_echoes_raw_mood_as_song(self):
         brain = _make_brain(offline=True)
-        brain.recommender.get_recommendation = MagicMock(return_value="Daft Punk - One More Time")
-        song = brain.recommend_song("chill music")
-        self.assertEqual(song, "Daft Punk - One More Time")
+        _mock_session_get(brain.recommender, exc=ConnectionError("offline"))
+        song, vibe = brain.recommend_song("chill jazz", return_meta=True)
+        self.assertIsNotNone(song)
+        self.assertNotEqual(song.lower(), "chill jazz")
+        self.assertIn(" - ", song)
+        self.assertTrue(vibe)
 
-    def test_recommend_song_return_meta(self):
+    def test_llm_hallucinations_replaced_by_real_catalog_songs(self):
         llm_mock = MagicMock()
         llm_mock.create_chat_completion.return_value = {
             "choices": [{
                 "message": {
-                    "content": "[INTENT]\nGENRE_MOOD\n[VIBE]\nChill late night coding vibes\n[RECOMMENDATIONS]\n1. Tycho - A Walk\n2. Bonobo - Kerala"
+                    "content": (
+                        "[INTENT]\nGENRE_MOOD\n"
+                        "[VIBE]\nDreamy synthwave\n"
+                        "[SEARCH_QUERIES]\n1. synthwave\n"
+                        "[RECOMMENDATIONS]\n"
+                        "1. Fake Synth Artist - Nonexistent Neon Dream 999\n"
+                    )
                 }
             }]
         }
         brain = _make_brain(llm_mock=llm_mock)
-        with patch.object(config, "RECOMMENDER_SHUFFLE", False):
-            with patch.object(brain.recommender, "verify_track_on_itunes", side_effect=lambda x: x):
-                song, vibe = brain.recommend_song("chill music", return_meta=True)
-        self.assertEqual(song, "Tycho - A Walk")
-        self.assertEqual(vibe, "Chill late night coding vibes")
 
-    def test_recommend_song_specific_bypass_history(self):
-        llm_mock = MagicMock()
-        llm_mock.create_chat_completion.return_value = {
-            "choices": [{
-                "message": {
-                    "content": "[INTENT]\nSPECIFIC\n[VIBE]\nQueen Rock\n[RECOMMENDATIONS]\nQueen - Bohemian Rhapsody\nQueen - Under Pressure"
-                }
-            }]
-        }
-        brain = _make_brain(llm_mock=llm_mock)
-        with patch.object(config, "RECOMMENDER_SHUFFLE", False):
-            with patch.object(brain.recommender, "verify_track_on_itunes", side_effect=lambda x: x):
-                brain.recommender.history = ["Queen - Bohemian Rhapsody"]
+        def fake_get(url, params=None, timeout=None):
+            resp = MagicMock()
+            q = (params or {}).get("term") or (params or {}).get("q") or ""
+            if "Nonexistent" in q:
+                resp.json.return_value = {"results": [], "data": []}
+            elif "deezer" in url:
+                resp.json.return_value = _deezer_payload(("The Midnight", "Sunset"))
+            else:
+                resp.json.return_value = _itunes_payload(("Kavinsky", "Nightcall"))
+            return resp
 
-                song = brain.recommend_song("play bohemian rhapsody")
-                self.assertEqual(song, "Queen - Bohemian Rhapsody")
+        _mock_session_get(brain.recommender, side_effect=fake_get)
+        song, vibe = brain.recommend_song("synthwave", return_meta=True)
+        self.assertIn(song, {"The Midnight - Sunset", "Kavinsky - Nightcall"})
+        self.assertEqual(vibe, "Dreamy synthwave")
 
-                llm_mock.create_chat_completion.return_value = {
-                    "choices": [{
-                        "message": {
-                            "content": "[INTENT]\nGENRE_MOOD\n[VIBE]\nQueen Rock\n[RECOMMENDATIONS]\nQueen - Bohemian Rhapsody\nQueen - Under Pressure"
-                        }
-                    }]
-                }
-                song = brain.recommend_song("play some Queen vibe")
-                self.assertEqual(song, "Queen - Under Pressure")
-
-    def test_explicit_track_fast_path_skips_llm(self):
+    def test_explicit_verified_track_fast_path_skips_llm(self):
         llm_mock = MagicMock()
         brain = _make_brain(llm_mock=llm_mock)
-        with patch.object(brain.recommender, "verify_track_on_itunes",
-                          return_value="Queen - Bohemian Rhapsody"):
+        with patch.object(
+            brain.recommender, "resolve_track", return_value="Queen - Bohemian Rhapsody"
+        ):
             song, vibe = brain.recommend_song("Queen - Bohemian Rhapsody", return_meta=True)
         llm_mock.create_chat_completion.assert_not_called()
-        llm_mock.assert_not_called()
         self.assertEqual(song, "Queen - Bohemian Rhapsody")
         self.assertIn("Queen - Bohemian Rhapsody", vibe)
 
-    def test_offline_generic_returns_curated(self):
+    def test_prompt_includes_recent_history_to_avoid_repetition(self):
         brain = _make_brain(offline=True)
-        with patch.object(brain.recommender, "verify_track_on_itunes", side_effect=lambda x: x):
-            song, vibe = brain.recommend_song("random music", return_meta=True)
-        self.assertIsNotNone(song)
-        self.assertIn(" - ", song)
-        self.assertTrue(vibe)
+        brain.recommender.history = ["Queen - Bohemian Rhapsody", "Toto - Africa"]
+        _, user_prompt = brain._build_dj_prompt("rock", "No recent messages.")
+        self.assertIn("Queen - Bohemian Rhapsody", user_prompt)
+        self.assertIn("Toto - Africa", user_prompt)
 
 
 class TestVoiceMusicRouting(unittest.TestCase):

@@ -1,8 +1,10 @@
 import json
+import random
 import re
 import threading
 from datetime import datetime
 import config
+from modules.music_catalog import VARIETY_DIRECTIVES
 from modules.recommender import MusicRecommender
 from modules.search import WebSearcher
 
@@ -556,48 +558,54 @@ class Brain:
                 return True
             return False
 
-    def parse_recommendation_output(self, llm_output: str):
-        """Parse the LLM DJ response into (intent, vibe, recommendations).
+    def parse_dj_response(self, llm_output: str):
+        """Parse the LLM DJ response into (intent, vibe, search_queries, recommendations).
 
         Tolerant by design: section headers are matched case-insensitively
-        (``[intent]`` / ``Intent:`` / ``**RECOMMENDATIONS**`` …), markdown
-        bullets/numbering/quotes are stripped, en/em dashes are treated as
-        ``" - "``, and ``"Title by Artist"`` lines are flipped to
-        ``"Artist - Title"``. Free-form answers without any headers are
-        scanned for ``Artist - Title`` lines as a last resort.
+        (``[intent]`` / ``Intent:`` / ``**RECOMMENDATIONS**`` / ``[SEARCH_QUERIES]``),
+        markdown bullets/numbering/quotes are stripped, en/em dashes are treated as
+        ``" - "``, and ``"Title by Artist"`` lines are flipped to ``"Artist - Title"``.
         """
         intent = "OPEN"
         vibe = ""
+        search_queries = []
         recommendations = []
 
         if not llm_output:
-            return intent, vibe, recommendations
+            return intent, vibe, search_queries, recommendations
 
         llm_output = strip_thinking(llm_output)
         if not llm_output:
-            return intent, vibe, recommendations
+            return intent, vibe, search_queries, recommendations
 
         text = llm_output.strip().replace('```', '')
         lines = text.split('\n')
 
         header_re = re.compile(
-            r'^\s*\**\s*\[?\s*(intent|vibe|recommendations)\s*\]?\s*:?\s*\**\s*(.*)$',
+            r'^\s*\**\s*\[?\s*(intent|vibe|search[_\s]*queries|queries|recommendations)\s*\]?\s*:?\s*\**\s*(.*)$',
             re.IGNORECASE,
         )
         current_section = None
         vibe_lines = []
+        query_lines = []
         rec_lines = []
         intent_lines = []
         for line in lines:
             m = header_re.match(line.strip())
             if m:
-                current_section = m.group(1).lower()
+                raw_header = m.group(1).lower()
+                if "quer" in raw_header:
+                    current_section = "queries"
+                else:
+                    current_section = raw_header
                 inline = (m.group(2) or "").strip()
                 if inline:
                     if current_section == "intent":
                         intent_lines.append(inline)
                     elif current_section == "vibe":
                         vibe_lines.append(inline)
+                    elif current_section == "queries":
+                        query_lines.append(inline)
                     elif current_section == "recommendations":
                         rec_lines.append(inline)
                 continue
@@ -605,12 +613,13 @@ class Brain:
                 intent_lines.append(line.strip())
             elif current_section == "vibe":
                 vibe_lines.append(line.strip())
+            elif current_section == "queries":
+                query_lines.append(line)
             elif current_section == "recommendations":
                 stripped = line.strip()
                 if rec_lines and re.match(r'^(note|revised|final|explanation)\b', stripped, re.IGNORECASE):
                     break
                 rec_lines.append(line)
-            # Lines before any header are ignored (preamble).
 
         if intent_lines:
             raw_intent = " ".join(t for t in intent_lines if t).upper()
@@ -627,6 +636,15 @@ class Brain:
         if len(vibe) > 200:
             vibe = vibe[:200].rsplit(' ', 1)[0]
 
+        for line in query_lines:
+            s = line.strip()
+            s = re.sub(r'^[\s\-\*•·–>]+', '', s).strip()
+            s = re.sub(r'^\d+[\.\)\:\-–\s]+', '', s).strip()
+            s = s.strip(' "\'“”‘’`').strip()
+            if s and len(s) >= 2:
+                if s.lower() not in [q.lower() for q in search_queries]:
+                    search_queries.append(s)
+
         if rec_lines:
             for line in rec_lines:
                 cleaned = self._clean_recommendation_line(line)
@@ -634,7 +652,6 @@ class Brain:
                     recommendations.append(cleaned)
 
         if not recommendations:
-            # Fallback: scan the whole output for 'Artist - Title' lines.
             for line in lines:
                 if header_re.match(line.strip()):
                     continue
@@ -642,7 +659,6 @@ class Brain:
                 if cleaned and cleaned not in recommendations:
                     recommendations.append(cleaned)
 
-        # Final safety net: keep order, drop exact duplicates.
         seen = set()
         unique = []
         for r in recommendations:
@@ -650,7 +666,12 @@ class Brain:
             if key not in seen:
                 seen.add(key)
                 unique.append(r)
-        return intent, vibe, unique
+        return intent, vibe, search_queries[:4], unique
+
+    def parse_recommendation_output(self, llm_output: str):
+        """Parse the LLM DJ response into (intent, vibe, recommendations)."""
+        intent, vibe, _queries, recommendations = self.parse_dj_response(llm_output)
+        return intent, vibe, recommendations
 
     def _clean_recommendation_line(self, line: str):
         """Normalize one candidate line to 'Artist - Title' or ''."""
@@ -713,42 +734,58 @@ class Brain:
         context_str = " | ".join(parts) or "No recent messages."
         return context_str[:max_chars]
 
-    def _build_dj_prompt(self, description, context_str, num_candidates=5):
+    def _build_dj_prompt(self, description, context_str, num_candidates=7):
+        variety_note = random.choice(VARIETY_DIRECTIVES)
+        recent_history = self.recommender.get_history(10)
+        avoid_block = ""
+        if recent_history:
+            avoid_list = ", ".join(recent_history[:10])
+            avoid_block = (
+                f"\nRecently played (DO NOT repeat these tracks or their artists): "
+                f"{avoid_list}\n"
+            )
+
         system_content = (
             "You are an expert music DJ and recommendation engine for a voice-chat butler.\n"
-            "Analyze the recent room chat context and the user's request to recommend songs.\n"
-            f"Always give {num_candidates} different, real, existing songs in 'Artist - Title' form.\n"
-            "Never invent songs. Prefer well-known, playable tracks.\n"
+            "Analyze the recent room chat context and the user's request.\n"
+            f"Give 2-3 short catalog search queries AND {num_candidates} different, real, "
+            "released songs in 'Artist - Title' form.\n"
+            "CRITICAL: Only output real songs that actually exist. Never invent or guess titles.\n"
+            f"Variety guidance: {variety_note}\n"
             "Reply strictly in the following format, with no markdown or preamble:\n\n"
             "[INTENT]\n"
             "<SPECIFIC if the user asked for a specific song/artist, GENRE_MOOD if they asked for a genre/mood, or OPEN if random/contextual>\n\n"
             "[VIBE]\n"
-            "<A concise 1-sentence summary of the music vibe in English, e.g. 'Energetic 80s synthwave for late-night coding'>\n\n"
+            "<A concise 1-sentence summary of the music vibe in English>\n\n"
+            "[SEARCH_QUERIES]\n"
+            "1. <short genre/mood/era search query for a music catalog>\n"
+            "2. <another distinct search query matching the vibe>\n\n"
             "[RECOMMENDATIONS]\n"
             "1. Artist Name - Song Title\n"
             "2. Artist Name - Song Title\n"
             "3. Artist Name - Song Title\n"
-            "4. Artist Name - Song Title\n"
-            "5. Artist Name - Song Title\n"
         )
         user_content = (
             f"Recent chat context: {context_str}\n"
-            f"User request: {description or 'Recommend a good song for the room'}\n"
-            f"Create matching recommendations."
+            f"User request: {description or 'Recommend a good song for the room'}"
+            f"{avoid_block}\n"
+            "Create fresh, real-song recommendations."
         )
         return system_content, user_content
 
     def recommend_song(self, description, chat_context=None, return_meta=False, count=1):
         """
-        Fully LLM-driven music recommendation:
-        1. Fast path: explicit 'Artist - Title' requests resolve via iTunes
-           without any LLM call (low latency, no hallucination).
-        2. Contextual LLM DJ generates candidate songs + vibe summary.
-        3. iTunes verification & standardization with best-match scoring.
-        4. History filtering with variety (shuffled, not always first pick).
+        Catalog-first music recommendation:
+        1. Fast path: explicit 'Artist - Title' requests strictly verified via
+           iTunes/Deezer without an LLM call.
+        2. LLM DJ (when online) generates vibe summary, catalog search queries,
+           and candidate songs while explicitly avoiding recent history.
+        3. MusicRecommender strictly verifies LLM candidates (dropping any
+           hallucinations), runs live Deezer/iTunes discovery for variance,
+           supplements with curated real songs if offline, and selects with
+           track + artist cooldowns.
 
-        Returns a single track string, or (track, vibe) when return_meta
-        is True. With count > 1, use recommend_songs() instead.
+        Always returns a real song (or (track, vibe) when return_meta is True).
         """
         if count is not None and int(count) > 1:
             songs, vibe = self.recommend_songs(
@@ -756,142 +793,77 @@ class Brain:
             song = songs[0] if songs else None
             return (song, vibe) if return_meta else song
 
-        desc = (description or "").strip().strip('"\'“”‘’')
-
-        # --- Fast path: the user named a concrete track -------------------
-        explicit = self._extract_explicit_track(desc)
-        if explicit:
-            final = self.recommender.resolve_track(explicit) or explicit
-            self.recommender.add_to_history(final)
-            self.last_recommendation = {"track": final, "vibe": "", "query": desc}
-            vibe_summary = f"Requested track: {final}"
-            return (final, vibe_summary) if return_meta else final
-
-        num_candidates = getattr(config, 'RECOMMENDER_NUM_CANDIDATES', 5)
-
-        # --- Offline path: curated catalog, no LLM -------------------------
-        if not self.llm:
-            print("🧠 LLM is offline. Selecting from curated fallback catalog.")
-            is_generic = self._is_generic_description(desc)
-            if not is_generic:
-                # A mood/genre phrase ("chill jazz") is still a useful seed.
-                candidate_list = [desc]
-            else:
-                candidate_list = []
-            song = self.recommender.get_recommendation(candidate_list) \
-                if candidate_list else self.recommender.recommend_fallback()
-            vibe_summary = (f"Curated pick for '{desc}'"
-                            if not is_generic else "Curated classic vibe")
-            if song:
-                self.last_recommendation = {"track": song, "vibe": vibe_summary, "query": desc}
-            return (song, vibe_summary) if return_meta else song
-
-        # --- LLM DJ path ----------------------------------------------------
-        context_str = self._describe_chat_context(chat_context)
-        system_content, user_content = self._build_dj_prompt(
-            desc or 'Recommend a good song for the room',
-            context_str, num_candidates=num_candidates)
-        messages = [
-            {"role": "system", "content": system_content},
-            {"role": "user", "content": user_content}
-        ]
-
-        try:
-            output = self._chat_completion(
-                messages=messages,
-                max_tokens=getattr(config, 'RECOMMENDER_LLM_TOKENS', 400),
-                temperature=getattr(config, 'RECOMMENDER_LLM_TEMPERATURE', 0.8),
-                disable_thinking=True,
-            )
-
-            llm_text = strip_thinking(output['choices'][0]['message']['content']).strip()
-            intent, vibe, recommendations = self.parse_recommendation_output(llm_text)
-
-            print(f"🎵 Recommendation Intent: {intent}, Vibe: {vibe}")
-            print(f"🎵 LLM Recommendations: {recommendations}")
-
-            if not recommendations:
-                print("⚠️ LLM didn't return formatted recommendations. Trying fallback track list.")
-                candidate_list = [] if self._is_generic_description(desc) else [desc]
-                song = (self.recommender.get_recommendation(candidate_list)
-                        if candidate_list else self.recommender.recommend_fallback())
-                vibe_summary = vibe or "Picked for the vibe"
-                if song:
-                    self.last_recommendation = {"track": song, "vibe": vibe_summary, "query": desc}
-                return (song, vibe_summary) if return_meta else song
-
-            is_specific = (intent == "SPECIFIC")
-            selected_track = self.recommender.get_recommendation(
-                recommendations,
-                allow_history_override=is_specific
-            )
-            vibe_summary = vibe or "Picked for the vibe"
-            if selected_track:
-                self.last_recommendation = {
-                    "track": selected_track, "vibe": vibe_summary, "query": desc}
-
-            return (selected_track, vibe_summary) if return_meta else selected_track
-
-        except Exception as e:
-            print(f"⚠️ Recommendation error: {e}. Using fallback track selection.")
-            song = self.recommender.recommend_fallback()
-            if song:
-                self.last_recommendation = {
-                    "track": song, "vibe": "Fallback vibe", "query": desc}
-            return (song, "Fallback vibe") if return_meta else song
+        songs, vibe = self.recommend_songs(
+            description, chat_context=chat_context, count=1)
+        song = songs[0] if songs else None
+        if song:
+            self.last_recommendation = {
+                "track": song, "vibe": vibe, "query": (description or "").strip()
+            }
+        return (song, vibe) if return_meta else song
 
     def recommend_songs(self, description, chat_context=None, count=3):
-        """Recommend up to *count* tracks. Returns (tracks_list, vibe)."""
+        """Recommend up to *count* verified real tracks. Returns (tracks_list, vibe)."""
         count = max(1, min(5, int(count or 1)))
         desc = (description or "").strip().strip('"\'“”‘’')
 
+        # --- Fast path: user named a concrete track -----------------------
         explicit = self._extract_explicit_track(desc)
         if explicit:
-            final = self.recommender.resolve_track(explicit) or explicit
-            self.recommender.add_to_history(final)
-            vibe = f"Requested track: {final}"
-            return [final], vibe
+            verified = self.recommender.resolve_track(explicit)
+            if verified:
+                self.recommender.add_to_history(verified)
+                vibe = f"Requested track: {verified}"
+                return [verified], vibe
 
+        # --- Offline path: live catalog discovery + curated real catalog ---
         if not self.llm:
-            tracks = self.recommender.get_recommendations(
-                [] if self._is_generic_description(desc) else [desc],
-                count=count) or []
-            while len(tracks) < count:
-                extra = self.recommender.recommend_fallback()
-                if not extra or extra in tracks:
-                    break
-                tracks.append(extra)
-            vibe = (f"Curated pick for '{desc}'"
-                    if desc and not self._is_generic_description(desc)
-                    else "Curated classic vibe")
+            print("🧠 LLM is offline. Using catalog discovery & curated fallback.")
+            tracks, vibe_hint = self.recommender.recommend(query=desc, count=count)
+            is_generic = self._is_generic_description(desc)
+            vibe = vibe_hint or (
+                f"Picked for '{desc}'" if desc and not is_generic else "Fresh catalog mix"
+            )
             return tracks, vibe
 
+        # --- Online LLM DJ + catalog-first verification & discovery --------
+        num_candidates = max(getattr(config, 'RECOMMENDER_NUM_CANDIDATES', 7), count + 3)
         context_str = self._describe_chat_context(chat_context)
         system_content, user_content = self._build_dj_prompt(
             desc or 'Recommend a good song for the room',
             context_str,
-            num_candidates=max(getattr(config, 'RECOMMENDER_NUM_CANDIDATES', 5), count))
+            num_candidates=num_candidates,
+        )
         try:
             output = self._chat_completion(
                 messages=[
                     {"role": "system", "content": system_content},
-                    {"role": "user", "content": user_content}],
-                max_tokens=getattr(config, 'RECOMMENDER_LLM_TOKENS', 400),
-                temperature=getattr(config, 'RECOMMENDER_LLM_TEMPERATURE', 0.8),
-                disable_thinking=True)
+                    {"role": "user", "content": user_content},
+                ],
+                max_tokens=getattr(config, 'RECOMMENDER_LLM_TOKENS', 450),
+                temperature=getattr(config, 'RECOMMENDER_LLM_TEMPERATURE', 0.9),
+                disable_thinking=True,
+            )
             llm_text = strip_thinking(output['choices'][0]['message']['content']).strip()
-            intent, vibe, recommendations = self.parse_recommendation_output(llm_text)
-            tracks = self.recommender.get_recommendations(
-                recommendations, count=count,
-                allow_history_override=(intent == "SPECIFIC"))
-            if not tracks:
-                tracks = [self.recommender.recommend_fallback()]
-                tracks = [t for t in tracks if t]
-            return tracks, (vibe or "Picked for the vibe")
+            intent, vibe, search_queries, recommendations = self.parse_dj_response(llm_text)
+
+            print(f"🎵 Recommendation Intent: {intent}, Vibe: {vibe}")
+            print(f"🎵 LLM Search Queries: {search_queries}")
+            print(f"🎵 LLM Candidates: {recommendations}")
+
+            tracks, vibe_hint = self.recommender.recommend(
+                query=desc,
+                count=count,
+                llm_candidates=recommendations,
+                search_queries=search_queries,
+                allow_history_override=(intent == "SPECIFIC"),
+            )
+            final_vibe = vibe or vibe_hint or "Picked for the vibe"
+            return tracks, final_vibe
         except Exception as e:
-            print(f"⚠️ Multi-recommendation error: {e}.")
-            track = self.recommender.recommend_fallback()
-            return ([track] if track else [], "Fallback vibe")
+            print(f"⚠️ Recommendation error: {e}. Falling back to catalog discovery.")
+            tracks, vibe_hint = self.recommender.recommend(query=desc, count=count)
+            return tracks, (vibe_hint or "Fresh catalog mix")
 
 
     def generate_hourly_report(self, active_users, recent_transcripts):
