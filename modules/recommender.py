@@ -787,46 +787,77 @@ class MusicRecommender:
                 self._recent_seed_indices = self._recent_seed_indices[-16:]
         return EXPLORATION_SEEDS[idx]
 
-    def _curated_tracks_for_query(self, query: str = "", seed_queries=None) -> list:
-        """Return matching real Track objects from the built-in curated catalog."""
-        fallback_override = getattr(config, 'RECOMMENDER_FALLBACK_TRACKS', None)
-        if fallback_override:
-            tracks = []
-            for item in fallback_override:
-                artist, title = self._split_artist_title(item)
-                if artist and title:
-                    tracks.append(Track(artist=artist, title=title, source="curated"))
-            return tracks
+    def search_deezer_playlists(self, query: str, limit: int = 25) -> list:
+        """Discover real tracks from human-curated Deezer playlists matching *query*.
 
-        all_texts = []
-        if query and not self.is_generic_query(query):
-            all_texts.append(query)
-            all_texts.extend(self._expand_query_terms(query))
-        for sq in (seed_queries or []):
-            if sq and not self.is_generic_query(sq):
-                all_texts.append(sq)
-                all_texts.extend(self._expand_query_terms(sq))
+        Unlike track-title search (which returns spam tracks literally named
+        after a genre like 'Hyperpop' or 'Finnish Music'), playlists contain
+        genuine songs by real artists in that genre/mood.
+        """
+        if not query or not query.strip():
+            return []
+        try:
+            data = self._http_get_json(
+                f"{self.DEEZER_API_BASE}/search/playlist",
+                params={"q": query.strip(), "limit": 8},
+            )
+        except Exception as e:
+            print(f"⚠️ Deezer playlist search error for '{query}': {e}")
+            return []
 
+        playlists = [
+            p for p in (data.get("data") or [])
+            if isinstance(p, dict) and p.get("id") and (p.get("nb_tracks") or 0) >= 10
+        ]
+        if not playlists:
+            playlists = [
+                p for p in (data.get("data") or [])
+                if isinstance(p, dict) and p.get("id") and (p.get("nb_tracks") or 0) > 0
+            ]
+        if not playlists:
+            return []
+
+        # Sample 1-2 playlists from the top 5 matches for variance
+        top_pls = playlists[:5]
+        chosen = random.sample(top_pls, min(2, len(top_pls)))
+        per_pl = max(10, limit // len(chosen))
+        tracks = []
+        for pl in chosen:
+            nb = int(pl.get("nb_tracks") or 0)
+            max_offset = max(0, min(nb - per_pl, 120))
+            index = random.randint(0, max_offset) if max_offset > 0 else 0
+            try:
+                pl_data = self._http_get_json(
+                    f"{self.DEEZER_API_BASE}/playlist/{pl['id']}/tracks",
+                    params={"limit": per_pl, "index": index},
+                )
+                items = pl_data.get("data") or []
+                if not items and index > 0:
+                    pl_data = self._http_get_json(
+                        f"{self.DEEZER_API_BASE}/playlist/{pl['id']}/tracks",
+                        params={"limit": per_pl, "index": 0},
+                    )
+                    items = pl_data.get("data") or []
+                tracks.extend(self._parse_deezer_tracks(items, query_hint=query))
+            except Exception as e:
+                print(f"⚠️ Deezer playlist track fetch error for '{query}': {e}")
+        return tracks[:limit]
+
+    def _score_curated_for_texts(self, texts: list) -> list:
+        """Score curated tracks against a list of query strings."""
         tokens = set()
-        for t in all_texts:
+        for t in texts:
             low = _strip_accents(t.lower())
             tokens.update(re.findall(r"[a-z0-9]+", low))
-            tokens.add(low.strip())
-
+            stripped = low.strip()
+            if stripped:
+                tokens.add(stripped)
         if not tokens:
-            return [
-                Track(
-                    artist=a,
-                    title=t,
-                    source="curated",
-                    weight=3.0 if "favorite" in tags else 1.0,
-                )
-                for a, t, tags in CURATED_CATALOG
-            ]
+            return []
 
         scored = []
         for artist, title, tags in CURATED_CATALOG:
-            norm_tags = {_strip_accents(tag.lower()) for tag in tags}
+            norm_tags = {_strip_accents(tag.lower()) for tag in tags if tag != "favorite"}
             tag_words = set()
             for tag in norm_tags:
                 tag_words.update(tag.split())
@@ -841,26 +872,75 @@ class MusicRecommender:
                         weight=3.0 if "favorite" in tags else 1.0,
                     ),
                 ))
-
         if not scored:
-            return [
-                Track(
-                    artist=a,
-                    title=t,
-                    source="curated",
-                    weight=3.0 if "favorite" in tags else 1.0,
-                )
-                for a, t, tags in CURATED_CATALOG
-            ]
-
+            return []
         scored.sort(key=lambda pair: pair[0], reverse=True)
-        return [track for _, track in scored]
+        max_ov = scored[0][0]
+        # Keep only the high-relevance matches so a specific request like
+        # "finnish music" isn't diluted by incidental tag overlaps.
+        cutoff = max(1, max_ov - 1) if max_ov >= 3 else 1
+        return [track for ov, track in scored if ov >= cutoff]
+
+    def has_direct_catalog_match(self, query: str) -> bool:
+        """True when *query* directly maps to our catalog/similar-artist discovery."""
+        if not query or not query.strip():
+            return False
+        cleaned = query.strip()
+        if SIMILAR_PREFIX_RE.match(cleaned):
+            return True
+        if self.is_generic_query(cleaned):
+            return False
+        return bool(
+            self._score_curated_for_texts([cleaned] + self._expand_query_terms(cleaned))
+        )
+
+    def _curated_tracks_for_query(self, query: str = "", seed_queries=None) -> list:
+        """Return matching real Track objects from the built-in curated catalog."""
+        fallback_override = getattr(config, 'RECOMMENDER_FALLBACK_TRACKS', None)
+        if fallback_override:
+            tracks = []
+            for item in fallback_override:
+                artist, title = self._split_artist_title(item)
+                if artist and title:
+                    tracks.append(Track(artist=artist, title=title, source="curated"))
+            return tracks
+
+        # 1. Anchor strictly on the user's own query first (if non-generic)
+        if query and not self.is_generic_query(query):
+            user_texts = [query] + self._expand_query_terms(query)
+            matched = self._score_curated_for_texts(user_texts)
+            if matched:
+                return matched
+
+        # 2. Otherwise try LLM/seed queries
+        seed_texts = []
+        for sq in (seed_queries or []):
+            if sq and not self.is_generic_query(sq):
+                seed_texts.append(sq)
+                seed_texts.extend(self._expand_query_terms(sq))
+        if seed_texts:
+            matched = self._score_curated_for_texts(seed_texts)
+            if matched:
+                return matched
+
+        # 3. Open / generic fallback: full curated catalog with favorite weighting
+        return [
+            Track(
+                artist=a,
+                title=t,
+                source="curated",
+                weight=3.0 if "favorite" in tags else 1.0,
+            )
+            for a, t, tags in CURATED_CATALOG
+        ]
 
     # --- Live multi-source discovery ---------------------------------------
 
     def discover_tracks(self, query: str = "", search_queries=None, limit: int = 30) -> tuple:
         """Discover a diverse pool of 100% real tracks from live catalogs.
 
+        Uses human-curated Deezer playlists and Deezer's related-artist graph
+        for genre/mood/open discovery (avoiding spammy track-title matches).
         Returns ``(tracks, vibe_hint)``.
         """
         pool = []
@@ -875,39 +955,67 @@ class MusicRecommender:
             if seed and not self.is_generic_query(seed):
                 pool.extend(self.discover_similar_tracks(seed, limit=limit))
                 vibe_hint = f"Similar to {seed}"
+                if pool:
+                    return pool, vibe_hint
 
-        # 2. Explicit search queries (e.g. from LLM DJ or expanded user vibe)
-        queries_to_run = []
-        for sq in (search_queries or []):
-            if isinstance(sq, str) and sq.strip() and not self.is_generic_query(sq):
-                queries_to_run.append(sq.strip())
-
-        if not queries_to_run and clean_query and not self.is_generic_query(clean_query) and not sim_match:
+        # 2. Build playlist & artist-graph queries anchored on the user's request
+        playlist_queries = []
+        curated_anchor_query = ""
+        if clean_query and not self.is_generic_query(clean_query) and not sim_match:
             expanded = self._expand_query_terms(clean_query)
-            queries_to_run.extend(expanded[:2])
-
-        # 3. Open / random / "surprise me" -> rotating exploration seed + charts
-        if not queries_to_run and not pool:
-            seed_q, seed_vibe, _ = self._pick_exploration_seed()
-            queries_to_run.append(seed_q)
+            # Prefer expanded canonical terms (e.g. 'suomipop', 'suomirock')
+            # before the raw phrase ('finnish music').
+            if len(expanded) > 1:
+                playlist_queries.extend(expanded[1:3])
+            else:
+                playlist_queries.append(expanded[0] if expanded else clean_query)
+            curated_anchor_query = clean_query
+        else:
+            # Open / random / "surprise me" -> weighted rotating exploration seed
+            seed_q, seed_vibe, seed_tag = self._pick_exploration_seed()
+            playlist_queries.append(seed_q)
             vibe_hint = seed_vibe
-            if use_deezer and random.random() < 0.35:
-                pool.extend(self.discover_chart_tracks(limit=15))
+            curated_anchor_query = seed_tag
 
-        # Execute up to 3 catalog queries with randomized offsets for variance
-        per_query = max(10, limit // max(1, len(queries_to_run[:3])))
-        for q in queries_to_run[:3]:
-            offset = random.choice([0, 0, 10, 20])
+        # Only blend in an LLM search query if the user's query had no direct
+        # curated tag match (e.g. a nuanced vibe like "rainy sunday morning").
+        has_direct_curated = bool(
+            curated_anchor_query
+            and self._score_curated_for_texts(
+                [curated_anchor_query] + self._expand_query_terms(curated_anchor_query)
+            )
+        )
+        if not has_direct_curated:
+            for sq in (search_queries or []):
+                if isinstance(sq, str) and sq.strip() and not self.is_generic_query(sq):
+                    if sq.strip().lower() not in [q.lower() for q in playlist_queries]:
+                        playlist_queries.append(sq.strip())
+                    if len(playlist_queries) >= 2:
+                        break
+
+        # 3. Live discovery via Deezer Playlists + Related-Artist Graph
+        if use_deezer:
+            for pq in playlist_queries[:2]:
+                pool.extend(self.search_deezer_playlists(pq, limit=limit // 2 + 5))
+
+            # Also pull related artists from a random matching curated seed artist
+            if curated_anchor_query:
+                seed_matches = self._score_curated_for_texts(
+                    [curated_anchor_query] + self._expand_query_terms(curated_anchor_query)
+                )
+                if seed_matches:
+                    seed_track = random.choice(seed_matches)
+                    pool.extend(
+                        self.discover_similar_tracks(seed_track.artist, limit=15)
+                    )
+
+        # 4. Fallback to direct iTunes/Deezer track search ONLY if playlists +
+        #    artist graph returned nothing (e.g. niche query or mocked tests).
+        if not pool and playlist_queries:
+            q0 = playlist_queries[0]
             if use_deezer:
-                dz_hits = self.search_deezer(q, limit=per_query, index=offset)
-                if not dz_hits and offset > 0:
-                    dz_hits = self.search_deezer(q, limit=per_query, index=0)
-                pool.extend(dz_hits)
-
-            it_hits = self.search_itunes(q, limit=per_query, offset=offset)
-            if not it_hits and offset > 0:
-                it_hits = self.search_itunes(q, limit=per_query, offset=0)
-            pool.extend(it_hits)
+                pool.extend(self.search_deezer(q0, limit=15, index=0))
+            pool.extend(self.search_itunes(q0, limit=15, offset=0))
 
         return pool, vibe_hint
 
@@ -917,12 +1025,16 @@ class MusicRecommender:
         """Strictly verify + dedupe candidate strings. Unverified ones are DROPPED."""
         seen = set()
         verified_tracks = []
+        checked = 0
         for raw in candidates or []:
+            if checked >= 5:
+                break
             if not isinstance(raw, str) or not raw.strip():
                 continue
             cleaned = raw.strip()
             if self.is_generic_query(cleaned):
                 continue
+            checked += 1
             try:
                 verified = self.verify_track(cleaned)
             except Exception:
@@ -970,7 +1082,15 @@ class MusicRecommender:
             if t.source == "verified_llm":
                 base = 1.6
             elif t.source in ("deezer", "itunes"):
-                base = 1.25
+                # Gently favor recognizable tracks over obscure zero-rank uploads
+                if t.popularity >= 400000:
+                    base = 1.5
+                elif t.popularity >= 150000:
+                    base = 1.25
+                elif t.popularity > 0:
+                    base = 0.85
+                else:
+                    base = 1.15
             base *= max(0.25, float(t.weight or 1.0))
             if t.weight == 1.0 and t.artist.lower() in FAVORITE_ARTISTS:
                 base *= 2.0

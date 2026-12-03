@@ -678,10 +678,24 @@ class Brain:
         if not line:
             return ""
         s = line.strip()
+        # Reject obvious LLM chain-of-thought / commentary leaks
+        if len(s) > 95 or "?" in s:
+            return ""
+        low = s.lower()
+        if any(
+            leak in low
+            for leak in (
+                "not sure", "maybe not", "let me ", "wait,", "actually,",
+                "artist name - song title", "song title", "search queries",
+                "verified real", "common finnish", "etc.",
+            )
+        ):
+            return ""
         # Strip markdown bullets / numbering / quotes / checkboxes.
         s = re.sub(r'^[\s\-\*•·–>]+', '', s).strip()
         s = re.sub(r'^\d+[\.\)\:\-–\s]+', '', s).strip()
         s = re.sub(r'^\[\s*[xX ]\s*\]\s*', '', s).strip()
+        s = s.replace('**', '').replace('*', '')
         s = s.strip(' "\'“”‘’`').strip()
         s = s.replace('–', '-').replace('—', '-').replace('−', '-')
         if not s or len(s) < 3:
@@ -693,12 +707,15 @@ class Brain:
                 s = f"{m.group(2).strip()} - {m.group(1).strip()}"
             else:
                 return ""
-        # Drop trailing parenthetical noise the LLM sometimes adds, keep core.
         s = re.sub(r'\s{2,}', ' ', s).strip()
         artist, _, title = s.partition(' - ')
-        if len(artist.strip()) < 2 or len(title.strip()) < 2:
+        artist = artist.strip(' "\'“”‘’')
+        title = title.strip(' "\'“”‘’')
+        if len(artist) < 2 or len(title) < 2 or len(artist) > 50 or len(title) > 65:
             return ""
-        return f"{artist.strip()} - {title.strip()}"
+        if ' - ' in title:
+            return ""
+        return f"{artist} - {title}"
 
     def _is_generic_description(self, description):
         if not description:
@@ -814,11 +831,21 @@ class Brain:
                 vibe = f"Requested track: {verified}"
                 return [verified], vibe
 
-        # --- Offline path: live catalog discovery + curated real catalog ---
-        if not self.llm:
-            print("🧠 LLM is offline. Using catalog discovery & curated fallback.")
+        # --- Direct catalog path (fast, zero LLM hallucination) -----------
+        # Skip the LLM when offline, or when the request is already a direct
+        # genre/mood/similar-artist query or an open/random request without
+        # active chat context.
+        is_generic = self._is_generic_description(desc)
+        direct_catalog = (
+            not self.llm
+            or (is_generic and not chat_context)
+            or (
+                callable(getattr(self.recommender, "has_direct_catalog_match", None))
+                and self.recommender.has_direct_catalog_match(desc)
+            )
+        )
+        if direct_catalog:
             tracks, vibe_hint = self.recommender.recommend(query=desc, count=count)
-            is_generic = self._is_generic_description(desc)
             vibe = vibe_hint or (
                 f"Picked for '{desc}'" if desc and not is_generic else "Fresh catalog mix"
             )

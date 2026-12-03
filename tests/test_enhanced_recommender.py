@@ -431,13 +431,23 @@ class TestBrainRecommendIntegration(unittest.TestCase):
             return resp
 
         _mock_session_get(brain.recommender, side_effect=fake_get)
-        song, vibe = brain.recommend_song("synthwave", return_meta=True)
+        song, vibe = brain.recommend_song("neon cyberpunk highway chase", return_meta=True)
         valid_songs = {"The Midnight - Sunset", "Kavinsky - Nightcall"} | {
             f"{a} - {t}" for a, t, _ in CURATED_CATALOG
         }
         self.assertNotEqual(song, "Fake Synth Artist - Nonexistent Neon Dream 999")
         self.assertIn(song, valid_songs)
         self.assertEqual(vibe, "Dreamy synthwave")
+
+    def test_finnish_music_stays_strictly_finnish_offline(self):
+        brain = _make_brain(offline=True)
+        _mock_session_get(brain.recommender, exc=ConnectionError("offline"))
+        finnish_tracks = {
+            f"{a} - {t}" for a, t, tags in CURATED_CATALOG if "finnish" in tags
+        }
+        for q in ("finnish music", "suomalaista musiikkia", "suomirock"):
+            song = brain.recommend_song(q)
+            self.assertIn(song, finnish_tracks, f"{q!r} returned non-Finnish track {song!r}")
 
     def test_explicit_verified_track_fast_path_skips_llm(self):
         llm_mock = MagicMock()
